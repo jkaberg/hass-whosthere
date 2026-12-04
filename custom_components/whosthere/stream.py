@@ -209,7 +209,8 @@ class FrameSource(threading.Thread):
                     continue
                 if active:
                     frames = self._decode(ctx, pkt)
-                    if frames and now - last_emit >= self._interval:
+                    # a packet early: encoding after the interval made 10 fps 7.5
+                    if frames and now - last_emit >= self._interval - tick:
                         # When the backend is busy with the frame encoded at
                         # last_emit, it returns about one cycle after that encode
                         # started: encode the next one then, a packet early so it
