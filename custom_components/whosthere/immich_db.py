@@ -66,11 +66,20 @@ DOOR_KEY = "whosthere"
 # they are always the newest, and would otherwise push out every photo. Their
 # size limit is lower: Immich measures faces on its 1440 px preview, where a
 # whole 1920 px door frame is shrunk to 75 % (48 px faces become 36 px).
+# Door faces alternate night and day (newest night, newest day, next night,
+# ...) so a run of daytime visits can't push out every infrared face. Night is
+# a colourless frame, read from Immich's thumbhash: both chroma averages at
+# their midpoint (32 | 32 << 6 = 2080) and no chroma detail (both scales 0).
+# Postgres gives | & << >> one precedence, left to right: hence the brackets. Measured on 85 door frames: the 7 infrared ones
+# exactly, none of the grey winter daylight ones.
 _FACES = """
-with ranked as (
+with faces as (
   select p."personGroupId" pid, p.name, f.id fid, fs.embedding, m."assetId" is not null door,
-         row_number() over (
-           partition by p."personGroupId", m."assetId" is not null order by a."fileCreatedAt" desc) rn
+         a."fileCreatedAt" at,
+         m."assetId" is not null and length(a.thumbhash) >= 5
+           and (((get_byte(a.thumbhash, 0) | (get_byte(a.thumbhash, 1) << 8) | (get_byte(a.thumbhash, 2) << 16)) >> 6)
+               & 4095) = 2080
+           and ((get_byte(a.thumbhash, 3) | (get_byte(a.thumbhash, 4) << 8)) & 32760) = 0 night
   from person p
   join asset_face f on f."personGroupId" = p."personGroupId"
   join face_search fs on fs."faceId" = f.id
@@ -81,6 +90,10 @@ with ranked as (
     and f."assetVisibility" <> 'locked'
     and least(f."boundingBoxX2" - f."boundingBoxX1", f."boundingBoxY2" - f."boundingBoxY1")
         >= case when m."assetId" is null then $2::int else $5::int end
+), lit as (
+  select *, row_number() over (partition by pid, door, night order by at desc) rl from faces
+), ranked as (
+  select *, row_number() over (partition by pid, door order by rl, at desc) rn from lit
 )
 select pid::text, name, fid::text, embedding::real[], door from ranked
 where rn <= case when door then $4::int else $3::int end

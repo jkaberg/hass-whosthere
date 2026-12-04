@@ -119,6 +119,23 @@ with a single "newest 40" rank door faces would push out a person's photo
 faces and hurt daytime matching. Photos and door faces are ranked separately:
 40 + 10.
 
+**Door faces alternate night and day.** Within the 10, the newest night face
+comes first, then the newest day face, then the next of each, so a run of
+daytime visits can't push every infrared face out (and the other way round
+in winter). When one kind runs out, the other fills the quota. Night is a
+colourless frame, read in the query from the thumbhash Immich stores for every
+asset: no new upload metadata, and photos uploaded before this change are
+covered too. On 85 door frames it picked out the 7 infrared ones exactly; grey
+winter daylight still has measurable colour. A photo still waiting for its
+thumbnail has no thumbhash yet and counts as day.
+
+**Named photos are kept.** A named door photo is never trashed, even when it
+falls outside the 10 in use: it is the only door face with a checked name, so
+it is what thresholds get re-measured on after a camera change, and Immich
+re-embeds it when its face model changes. Archived, they stay out of the
+timeline. A cap that trashes named photos beyond what the library uses can
+follow if the album grows; it should follow this same night/day ranking.
+
 **Separate pruning pools.** Pruning drops faces far from the person's own
 centre. Infrared door faces sit far from a colour-photo centre, so pruned
 together they would be removed, which are exactly the faces wanted. Each pool
