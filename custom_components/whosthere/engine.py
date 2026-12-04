@@ -53,7 +53,7 @@ from .const import (
     STREAM_MOTION,
 )
 from .decision import Session, Track
-from .door import KIND_UNDECIDED, KIND_UNKNOWN, DoorFace
+from .door import KIND_UNDECIDED, KIND_UNKNOWN, DoorFace, Shot
 from .imaging import crop_face
 from .models import BackendError
 from .stream import Frame
@@ -130,7 +130,7 @@ class Visit:
     fps: float = 0.0
     tasks: set = field(default_factory=set)
     # door album: per unnamed track, its best sighting (quality, face)
-    door: dict[int, tuple[Track, float, DoorFace]] = field(default_factory=dict)
+    door: dict[int, tuple[Track, DoorFace]] = field(default_factory=dict)
 
 
 class Engine:
@@ -489,16 +489,17 @@ class Engine:
     # ---------------------------------------------------------- door album
 
     def _door_candidates(self, visit: Visit, jpeg: bytes, usable: list, w: int, h: int) -> None:
-        """Keep each unnamed track's best sighting: the highest detection score
-        times face size. Only references to the frame, no image work."""
+        """Keep each unnamed track's best sightings (detection score times face
+        size). Only references to the frame here; the album picks the sharpest
+        later, off the recognition path."""
+        now = dt_util.now()
         for f, t in zip(usable, visit.session.frame_tracks, strict=False):
             if t.decided:
                 continue
-            q = f.score * min(f.box[2] - f.box[0], f.box[3] - f.box[1])
-            have = visit.door.get(id(t))
-            if have is None or q > have[1]:
-                face = DoorFace(self.title, "", None, jpeg, f.box, w, h, dt_util.now())
-                visit.door[id(t)] = (t, q, face)
+            shot = Shot(jpeg, f.box, w, h, f.score * min(f.box[2] - f.box[0], f.box[3] - f.box[1]), now)
+            if id(t) not in visit.door:
+                visit.door[id(t)] = (t, DoorFace(self.title, "", None, []))
+            visit.door[id(t)][1].add(shot)
 
     def _send_to_door(self, visit: Visit) -> None:
         """Faces that stayed unnamed for the whole visit, best first. A face
@@ -506,9 +507,9 @@ class Engine:
         r = self.rules
         left = sorted(
             (c for c in visit.door.values() if not c[0].decided and c[0].seen >= max(DOOR_MIN_SEEN, r.min_frames)),
-            key=lambda c: -c[1],
+            key=lambda c: -c[1].quality,
         )
-        for t, _q, face in left[:DOOR_PER_VISIT]:
+        for t, face in left[:DOOR_PER_VISIT]:
             # judged on the closest the face ever came, like the unknown event:
             # someone who turned away at the end is still "undecided"
             face.kind = KIND_UNKNOWN if t.closest > r.unknown_distance else KIND_UNDECIDED

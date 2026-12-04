@@ -17,7 +17,7 @@ from datetime import datetime
 import logging
 import time
 
-from .imaging import crop_face
+from .imaging import crop_face, face_sharpness
 from .immich import ImmichAuthError, ImmichError
 from .immich_api import ImmichAPI, ImmichNotFound
 from .immich_db import DOOR_KEY, ImmichDB
@@ -48,18 +48,74 @@ class DoorSettings:
     per_hour: int = 20  # per camera
 
 
-@dataclass(slots=True)
-class DoorFace:
-    """One face to upload: the frame it was best seen in."""
+SHOTS_PER_FACE = 12  # sightings kept per face; the sharpest good one is uploaded
+GOOD_SHOT = 0.5  # a sighting is a candidate when its score x size is at least this share of the face's best
 
-    camera: str
-    kind: str
-    distance: float | None  # to the closest person (None: empty library)
+
+@dataclass(frozen=True, slots=True)
+class Shot:
+    """One sighting of a face: the frame it is in."""
+
     jpeg: bytes
     box: Box
     width: int
     height: int
+    quality: float  # detection score x face size
     at: datetime  # when it was seen (local time)
+
+
+@dataclass(slots=True)
+class DoorFace:
+    """One face to upload, with its best sightings; the sharpest is sent."""
+
+    camera: str
+    kind: str
+    distance: float | None  # to the closest person (None: empty library)
+    shots: list[Shot]
+
+    def add(self, shot: Shot) -> None:
+        """Keep the SHOTS_PER_FACE sightings with the highest quality."""
+        if len(self.shots) < SHOTS_PER_FACE:
+            self.shots.append(shot)
+            return
+        worst = min(range(len(self.shots)), key=lambda i: self.shots[i].quality)
+        if shot.quality > self.shots[worst].quality:
+            self.shots[worst] = shot
+
+    @property
+    def quality(self) -> float:
+        return max((s.quality for s in self.shots), default=0.0)
+
+
+@dataclass(frozen=True, slots=True)
+class Pick:
+    """The sighting to upload, and how it was judged (stored with the photo)."""
+
+    shot: Shot
+    sharpness: float  # variance of the Laplacian over the face (imaging.face_sharpness)
+    off_centre: float  # face centre from the frame centre: 0 centre, 1 a corner
+
+
+def off_centre(shot: Shot) -> float:
+    cx, cy = (shot.box[0] + shot.box[2]) / 2, (shot.box[1] + shot.box[3]) / 2
+    dx, dy = cx / max(shot.width, 1) - 0.5, cy / max(shot.height, 1) - 0.5
+    return min(1.0, ((dx * dx + dy * dy) ** 0.5) / 0.5**0.5)
+
+
+def sharpest(shots: list[Shot]) -> Pick:
+    """The sharpest of the good sightings, preferring faces near the centre
+    (blocking: run in an executor). The detector's score and the face's size say
+    nothing about motion blur: on door recordings the highest score x size frame
+    was at the median only 55 % as sharp as the sharpest usable one. A fisheye
+    stretches faces most towards the edges, so sharpness is weighted down there
+    (by up to half in a corner); a heuristic, not measured on recognition yet."""
+    top = max(s.quality for s in shots)
+    picks = [
+        Pick(s, face_sharpness(s.jpeg, s.box, s.width, s.height), off_centre(s))
+        for s in shots
+        if s.quality >= GOOD_SHOT * top
+    ]
+    return max(picks, key=lambda p: p.sharpness * (1 - 0.5 * p.off_centre**2))
 
 
 RunBlocking = Callable[..., Awaitable]
@@ -142,14 +198,18 @@ class DoorAlbum:
                 self._queue.task_done()
 
     async def _send(self, face: DoorFace) -> None:
-        jpeg = face.jpeg
+        if not face.shots:
+            return
+        pick = await self._run(sharpest, face.shots)
+        shot = pick.shot
+        jpeg = shot.jpeg
         if self.settings.image == IMAGE_CROP:
-            jpeg = await self._run(crop_face, face.jpeg, face.box, face.width, face.height, CROP_PAD, CROP_MAX)
+            jpeg = await self._run(crop_face, shot.jpeg, shot.box, shot.width, shot.height, CROP_PAD, CROP_MAX)
             if not jpeg:
                 return
         for delay in (*RETRY_DELAYS_S, None):
             try:
-                await self.upload(face, jpeg)
+                await self.upload(face, jpeg, shot.at, pick)
             except ImmichAuthError as e:
                 self._auth_failed(str(e))
                 return
@@ -166,16 +226,22 @@ class DoorAlbum:
                 self.last_error = None
                 return
 
-    async def upload(self, face: DoorFace, jpeg: bytes) -> str:
-        stamp = face.at.strftime("%Y%m%d-%H%M%S")
+    async def upload(self, face: DoorFace, jpeg: bytes, at: datetime, pick: Pick | None = None) -> str:
+        stamp = at.strftime("%Y%m%d-%H%M%S")
         meta = {
             "entry": self.entry_id,
             "camera": face.camera,
             "kind": face.kind,
             "distance": None if face.distance is None else round(face.distance, 3),
         }
+        if pick:  # to compare camera settings on real visits (docs/door-album.md)
+            meta |= {
+                "sharpness": round(pick.sharpness, 1),
+                "off_centre": round(pick.off_centre, 2),
+                "face_px": round(min(pick.shot.box[2] - pick.shot.box[0], pick.shot.box[3] - pick.shot.box[1])),
+            }
         asset = await self.api.upload(
-            jpeg, f"whosthere-{stamp}-{face.kind}.jpg", face.at, self.settings.archive, {DOOR_KEY: meta}
+            jpeg, f"whosthere-{stamp}-{face.kind}.jpg", at, self.settings.archive, {DOOR_KEY: meta}
         )
         try:
             await self.api.add_to_album(await self._album(), [asset])

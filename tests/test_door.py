@@ -7,7 +7,7 @@ import io
 from PIL import Image
 import pytest
 from whosthere import door as door_mod
-from whosthere.door import KIND_UNDECIDED, KIND_UNKNOWN, DoorAlbum, DoorFace, DoorSettings
+from whosthere.door import KIND_UNDECIDED, KIND_UNKNOWN, DoorAlbum, DoorFace, DoorSettings, Shot, sharpest
 from whosthere.immich import ImmichAuthError, ImmichError
 from whosthere.immich_api import ImmichNotFound
 
@@ -60,8 +60,30 @@ def jpeg(w=640, h=480):
     return buf.getvalue()
 
 
+AT = datetime(2026, 12, 4, 18, 30)
+BOX = (200, 150, 260, 230)
+
+
+def shot(data=None, quality=50.0, at=AT):
+    return Shot(data or jpeg(), BOX, 640, 480, quality, at)
+
+
 def face(kind=KIND_UNKNOWN, camera="Door"):
-    return DoorFace(camera, kind, 0.7, jpeg(), (200, 150, 260, 230), 640, 480, datetime(2026, 12, 4, 18, 30))
+    return DoorFace(camera, kind, 0.7, [shot()])
+
+
+def textured(blur: float = 0.0) -> bytes:
+    """A frame whose face region is detailed, optionally blurred."""
+    import numpy as np
+    from PIL import ImageFilter
+
+    rng = np.random.default_rng(3)
+    im = Image.fromarray(rng.integers(0, 255, (480, 640, 3), dtype=np.uint8))
+    if blur:
+        im = im.filter(ImageFilter.GaussianBlur(blur))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=92)
+    return buf.getvalue()
 
 
 def album(api=None, db=None, clock=lambda: 0.0, **settings):
@@ -85,7 +107,14 @@ async def test_uploads_a_crop_archived_and_tagged_into_the_album():
     im = Image.open(io.BytesIO(data))
     assert (im.width, im.height) == (180, 240)  # three face widths, not the frame
     assert archive and filename == "whosthere-20261204-183000-unknown.jpg"
-    assert meta == {"whosthere": {"entry": "e1", "camera": "Door", "kind": "unknown", "distance": 0.7}}
+    door = meta["whosthere"]
+    assert {k: door[k] for k in ("entry", "camera", "kind", "distance")} == {
+        "entry": "e1",
+        "camera": "Door",
+        "kind": "unknown",
+        "distance": 0.7,
+    }
+    assert door["face_px"] == 60 and 0 < door["off_centre"] < 1 and door["sharpness"] >= 0
     assert api.added == [("album-Who is there?-0", ["asset1"])] and a.uploaded == 1
 
 
@@ -97,6 +126,31 @@ async def test_whole_frame_and_existing_album():
     await drain(a)
     assert Image.open(io.BytesIO(api.uploads[0][0])).size == (640, 480)
     assert api.uploads[0][2] is False and api.added == [("a9", ["asset1"])]
+
+
+def test_the_sharpest_good_shot_is_sent():
+    blurred = shot(textured(blur=4), quality=100)  # biggest and most confident, but blurred
+    sharp = shot(textured(), quality=60)  # good enough, and sharp
+    tiny = shot(textured(), quality=20)  # sharp, but far smaller: not a candidate
+    assert sharpest([blurred, sharp, tiny]).shot is sharp
+    assert sharpest([blurred, tiny]).shot is blurred
+
+
+def test_an_equally_sharp_face_nearer_the_centre_wins():
+    data = textured()
+    edge = Shot(data, (0, 0, 60, 80), 640, 480, 50.0, AT)  # top-left corner
+    centre = Shot(data, (290, 200, 350, 280), 640, 480, 50.0, AT)
+    pick = sharpest([edge, centre])
+    assert pick.shot is centre and pick.off_centre < 0.1 and pick.sharpness > 0
+
+
+def test_a_face_keeps_its_best_shots():
+    from whosthere.door import SHOTS_PER_FACE
+
+    f = DoorFace("Door", "", None, [])
+    for q in range(SHOTS_PER_FACE + 5):
+        f.add(shot(quality=float(q)))
+    assert len(f.shots) == SHOTS_PER_FACE and min(s.quality for s in f.shots) == 5 and f.quality == SHOTS_PER_FACE + 4
 
 
 async def test_album_deleted_in_immich_is_found_again():

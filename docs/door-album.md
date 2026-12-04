@@ -89,13 +89,28 @@ be drawn by hand, and a hand-drawn face has no embedding, so it never reaches
 the library. Immich measures faces on the preview, where a 1920 px frame is
 shrunk to 75 %, so door faces are accepted from 32 px instead of 40.
 
-**One frame per face per visit.** The best one by detection score times face
-size, taken while the track was undecided or unknown. It is chosen at the end
+**The sharpest good sighting.** Detection score and face size say nothing
+about motion blur: on the same 66 faces, the highest score x size frame was at
+the median only 55 % as sharp as the sharpest usable one, and under half as
+sharp in 41 % of them. Each unnamed face keeps its 12 best sightings (only
+references to frames the engine already has), and the album uploads the
+sharpest of those within half of the best score x size, by the variance of the
+Laplacian over the face, weighted down by up to half towards the corners,
+where the fisheye stretches faces most (a heuristic, not yet measured on
+recognition). This runs in the album's queue, not in recognition.
+
+**Each upload records how it was judged.** The metadata holds `sharpness`,
+`off_centre` (0 centre, 1 a corner) and `face_px`, so camera settings
+(exposure, bitrate, HDR, IR brightness) can be compared on real visits:
+change one, then compare the uploads before and after.
+
+**One frame per face per visit.** Taken while the track was undecided or
+unknown. It is chosen at the end
 of the visit from the track's final state, so a face named later in the same
 visit is not sent. Two faces in one frame give two crops.
 
 **Tagged by asset metadata, not album membership.** Key `whosthere`, value
-`{entry, camera, kind, distance, at}`. Removing a photo from the album doesn't
+`{entry, camera, kind, distance, sharpness, off_centre, face_px}`. Removing a photo from the album doesn't
 hide it from retention or the cap, and two Home Assistant instances on one
 Immich user only touch their own uploads.
 
