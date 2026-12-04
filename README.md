@@ -123,6 +123,7 @@ The door album is optional and off by default. It uploads faces the camera could
 
 ## Documentation
 
+- [Checklist](docs/checklist.md): camera, Home Assistant and Immich settings to check for good recognition
 - [Tuning](docs/tuning.md): how a name is decided, every setting with example values, and how they were calibrated
 - [Architecture](docs/architecture.md): the parts and how a visit runs through them
 - [Latency](docs/latency.md): what each step costs, and the end-to-end replay of real recordings
