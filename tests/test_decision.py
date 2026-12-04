@@ -216,3 +216,16 @@ def test_door_face_names_when_the_photos_agree():
     near = Match("anna", "Anna", 0.45, 0.2, photo_distance=0.6, nearest_photo_distance=0.6, door=True)
     s.add_frame([(L, near)])
     assert [x.name for x in s.add_frame([(L, near)])] == ["Anna"]
+
+
+def test_face_that_came_close_is_not_unknown_when_it_turns_away():
+    import numpy as np
+    a, b = np.zeros(8, np.float32), np.zeros(8, np.float32)
+    a[0], b[1] = 1, 1
+    rules = Rules(max_distance=0.2, min_margin=0.1, min_frames=2, track_mean=True, track_window=2, unknown_distance=0.7)
+    s = Session(rules, matcher=_matcher({"Anna": a, "Bo": b}))
+    near = a + np.array([0, 0, 1.2, 0, 0, 0, 0, 0], np.float32)  # Anna at ~0.36: undecided, clearly someone
+    away = np.array([0, 0, 1, 0, 0, 0, 0, 0], np.float32)  # back of the head on the way out
+    for i, v in enumerate([near, near, near, away, away, away]):
+        s.add_frame([(L, None, v)], at=i * 0.1)
+    assert s.unknown_faces == 0 and s.unknown_in_view(0.6, 1.0) == 0

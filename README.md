@@ -39,7 +39,7 @@ Recommended settings on Immich machine learning:
 - Optional: a GPU. On an Intel iGPU, the `release-openvino` image cuts the time per frame from 157 to 91 ms (UHD 630). Then set the camera to 10 frames a second.
 
 > [!NOTE]
-> Who's There reads Immich's database because Immich's API can't search faces yet. An Immich update that changes the database can therefore break Who's There. [immich-app/immich#33849](https://github.com/immich-app/immich/pull/33849) adds face search to the API. Once it is released, Who's There will use an API key instead of the database.
+> Who's There reads Immich's database because Immich's API can't search faces. An Immich update that changes the database can therefore break Who's There. [immich-app/immich#33849](https://github.com/immich-app/immich/pull/33849) added face search to the API, but it was closed because of the Immich team's outdated view on LLM-assisted contributions. I won't open a new PR. If someone else wants to, go ahead and let me know, so Who's There can switch to an API key instead of the database.
 
 ## Installation
 

@@ -82,6 +82,10 @@ class Track:
     decided: str | None = None
     recent: deque = field(default_factory=deque)  # last normalised embeddings (track_mean)
     last_match: Match | None = None  # the newest evidence: mean match, or this frame's
+    # how close this face ever came to anyone in the photos: a face is only
+    # "unknown" if it never came close, not because its last frames (turning
+    # away, walking off) were poor
+    closest: float = float("inf")
 
 
 @dataclass
@@ -142,6 +146,8 @@ class Session:
                 n = len(t.recent)
                 m = self.matcher(np.mean(t.recent, axis=0))
             t.last_match = m
+            if m is not None:
+                t.closest = min(t.closest, m.nearest_by_photo)
             rows.append((t, m, n))
         self.frame_tracks = [t for t, _, _ in rows]
         # one name per frame: if two faces match the same name, keep the closer
@@ -213,7 +219,7 @@ class Session:
             for t in self.tracks
             if not t.decided
             and t.seen >= r.min_frames
-            and (t.last_match is None or t.last_match.nearest_by_photo > r.unknown_distance)
+            and (r.unknown_distance >= 1.0 or t.closest > r.unknown_distance)
         )
 
     def present(self, at: float, hold: float) -> list[str]:
@@ -235,7 +241,7 @@ class Session:
             if not t.decided
             and at - t.last_at <= hold
             and t.seen >= max(min_seen, r.min_frames)
-            and (t.last_match is None or t.last_match.nearest_by_photo > r.unknown_distance)
+            and (r.unknown_distance >= 1.0 or t.closest > r.unknown_distance)
         )
 
     def settled(self, window: int = 3) -> bool:

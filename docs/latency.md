@@ -200,3 +200,24 @@ The buffered keyframe (pre-roll) is no longer sent first: it is up to one GOP
 it naming anyone sooner. The first result is now for the newest frame:
 225-320 ms after a button press from idle, since the decoder first catches up
 from the keyframe. When motion came first the decoder is already running.
+
+## Through the integration
+
+A second session replayed the 50 newest person recordings through the real
+integration: a throwaway Home Assistant, the actual engine and Immich ML on
+the iGPU, each clip streamed at 1x over RTSP (go2rtc, re-encoded to 1920x1440,
+20 fps, GOP 1 s), Instant mode at 10 fps, the trigger on at each clip's start.
+
+- Every name it published (12) is the name the every-frame reference run
+  gives: no wrong and no extra names. The 5 names it did not publish were all
+  Jonas on borderline tracks (0.57-0.62 averaged, margin about 0.12), where
+  frame sampling and the re-encode decide.
+- Its timings are counted from the stand-in trigger, which goes on a few
+  hundred ms after the clip starts, so they carry an unknown fixed offset and
+  give no absolute latency. Relative to the reference, 11 of 12 names landed
+  within about ±0.4 s of each other.
+- It showed a real issue, fixed since: a household member left undecided could
+  end the visit as `unknown` when their last frames (walking off) drifted past
+  `unknown_distance`. A face is now unknown only if it never came closer than
+  that to anyone.
+

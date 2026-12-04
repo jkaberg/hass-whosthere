@@ -509,9 +509,10 @@ class Engine:
             key=lambda c: -c[1],
         )
         for t, _q, face in left[:DOOR_PER_VISIT]:
-            m = t.last_match
-            face.kind = KIND_UNKNOWN if m is None or m.nearest_by_photo > r.unknown_distance else KIND_UNDECIDED
-            face.distance = None if m is None else m.distance
+            # judged on the closest the face ever came, like the unknown event:
+            # someone who turned away at the end is still "undecided"
+            face.kind = KIND_UNKNOWN if t.closest > r.unknown_distance else KIND_UNDECIDED
+            face.distance = None if t.closest == float("inf") else t.closest
             self.door.submit(face)
         visit.door.clear()
 

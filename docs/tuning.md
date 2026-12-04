@@ -13,7 +13,7 @@ All settings are per camera, under **Settings** > **Devices & services** > **Who
    - the closest person is within `max_distance`,
    - the next closest person is at least `min_margin` further away,
    - at least `min_frames` frames are in the average.
-5. A face is shown as `Unknown` when, after about a second, its closest person is still further than `unknown_distance`: it is nobody in Immich. A face between `max_distance` and `unknown_distance` is left undecided, neither named nor `Unknown`, since that is usually someone you know who is turned away. That keeps "stranger at the door" automations from firing on family.
+5. A face is shown as `Unknown` when, after about a second, it has never come closer to anyone than `unknown_distance`: it is nobody in Immich. What counts is the closest it ever came, not its last frames, so a family member walking off with their back to the door does not turn `Unknown` at the end. A face between `max_distance` and `unknown_distance` is left undecided, neither named nor `Unknown`, since that is usually someone you know who is turned away. That keeps "stranger at the door" automations from firing on family.
 
 Averaging is the important part. A single doorbell frame is noisy: even for the right person the distance is usually 0.66-0.71, because the face is small, seen from above and often turned. Averaging brings the right person down to about 0.33-0.56, while a wrong name never came closer than 0.63.
 
@@ -69,7 +69,7 @@ What to look for:
 
 | You see | Try |
 |---|---|
-| Someone you know stays `Unknown`, and their `distance` lands just above `max_distance` | Raise `max_distance` by 0.02 at a time, or add `min_frames` so the average gets more frames |
+| Someone you know is left undecided, and their `distance` lands just above `max_distance` | Raise `max_distance` by 0.02 at a time, or add `min_frames` so the average gets more frames |
 | A wrong name | Lower `max_distance` and raise `min_margin`. Also check the person in Immich: one wrongly tagged face there can pull a stranger in |
 | Two siblings swap names | Raise `min_margin` to 0.15-0.2 |
 | Names come late | Lower `min_frames` to 2, or raise `fps` if Immich has spare CPU |
