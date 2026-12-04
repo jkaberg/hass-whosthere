@@ -16,6 +16,7 @@ import contextlib
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 import logging
+import math
 import time
 
 from homeassistant.config_entries import ConfigSubentry
@@ -118,7 +119,7 @@ class Visit:
     trigger: str
     stage: int = 1
     stage2_at: float | None = None
-    last_face_at: float = 0.0
+    last_face_at: float = -math.inf
     hold_until: float = 0.0  # pulse triggers and triggers that went off
     frames: int = 0
     errors: int = 0

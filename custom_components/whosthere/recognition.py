@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 import logging
+import math
 import os
 import time
 from typing import Protocol
@@ -97,7 +98,7 @@ class EmbeddingRecognizer:
         self._warm_path = warm_path
         self._warm_jpeg: bytes | None = None
         self._warm_at = 0.0  # wall time the warm crop was taken
-        self._last_warm = 0.0
+        self._last_warm = -math.inf
         self._revision: str | None = None
         self._refreshing = False
         self._on_change = on_change or (lambda: None)
@@ -207,7 +208,7 @@ class EmbeddingRecognizer:
             await self.embedder.detect(image, timeout=30)
         except BackendError as e:
             _LOGGER.debug("warm-up failed: %s", e)
-            self._last_warm = 0.0
+            self._last_warm = -math.inf
 
 
 def _read(path: str) -> tuple[bytes | None, float]:
