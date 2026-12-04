@@ -63,7 +63,9 @@ DOOR_KEY = "whosthere"
 # The newest usable faces of each named, visible person of one user. Faces in
 # the locked folder, hidden or deleted faces and tiny faces are left out.
 # Door album photos (tagged DOOR_KEY) are ranked apart with their own quota:
-# they are always the newest, and would otherwise push out every photo.
+# they are always the newest, and would otherwise push out every photo. Their
+# size limit is lower: Immich measures faces on its 1440 px preview, where a
+# whole 1920 px door frame is shrunk to 75 % (48 px faces become 36 px).
 _FACES = """
 with ranked as (
   select p."personGroupId" pid, p.name, f.id fid, fs.embedding, m."assetId" is not null door,
@@ -77,7 +79,8 @@ with ranked as (
   where p."ownerId" = $1::uuid and p.name <> '' and not p."isHidden"
     and f."deletedAt" is null and f."isVisible" and f."assetDeletedAt" is null
     and f."assetVisibility" <> 'locked'
-    and least(f."boundingBoxX2" - f."boundingBoxX1", f."boundingBoxY2" - f."boundingBoxY1") >= $2::int
+    and least(f."boundingBoxX2" - f."boundingBoxX1", f."boundingBoxY2" - f."boundingBoxY1")
+        >= case when m."assetId" is null then $2::int else $5::int end
 )
 select pid::text, name, fid::text, embedding::real[], door from ranked
 where rn <= case when door then $4::int else $3::int end
@@ -120,6 +123,7 @@ class ImmichDB:
         faces_per_person: int = 40,
         min_face_px: int = 40,
         door_faces_per_person: int = 10,
+        door_min_face_px: int = 32,
     ) -> None:
         self._dsn = {"host": host, "port": int(port), "user": user, "password": password, "database": database}
         self._ssl: ssl.SSLContext | bool | None = None  # None: not known yet
@@ -127,6 +131,7 @@ class ImmichDB:
         self.faces_per_person = faces_per_person
         self.min_face_px = min_face_px
         self.door_faces_per_person = door_faces_per_person
+        self.door_min_face_px = door_min_face_px
 
     async def _connect(self):
         """Like libpq's sslmode=prefer: TLS without verification when the server
@@ -177,7 +182,7 @@ class ImmichDB:
         async def go(c):
             await c.fetchval(_REVISION, timeout=QUERY_TIMEOUT)
             nobody = self.owner_id or "00000000-0000-0000-0000-000000000000"
-            await c.fetch(_FACES, nobody, 10**6, 1, 1, timeout=QUERY_TIMEOUT)
+            await c.fetch(_FACES, nobody, 10**6, 1, 1, 10**6, timeout=QUERY_TIMEOUT)
             await c.fetch(_EXPIRED, nobody, "", 0, timeout=QUERY_TIMEOUT)
 
         await self._run(go)
@@ -199,6 +204,7 @@ class ImmichDB:
                 self.min_face_px,
                 self.faces_per_person,
                 self.door_faces_per_person,
+                self.door_min_face_px,
                 timeout=QUERY_TIMEOUT,
             )
         )

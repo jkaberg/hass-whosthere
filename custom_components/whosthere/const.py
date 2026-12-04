@@ -31,7 +31,7 @@ DOOR_DEFAULTS = {
     CONF_ALBUM: "Who is there?",
     CONF_ARCHIVE: True,
     CONF_DOOR_KINDS: "all",
-    CONF_DOOR_IMAGE: "crop",
+    CONF_DOOR_IMAGE: "frame",
     CONF_KEEP_DAYS: 7,
     CONF_PER_HOUR: 20,
     # door faces per person in the library, on top of FACES_PER_PERSON photos

@@ -78,7 +78,7 @@ async def drain(a: DoorAlbum):
 
 async def test_uploads_a_crop_archived_and_tagged_into_the_album():
     api = FakeAPI()
-    a, _ = album(api)
+    a, _ = album(api, image="crop")
     assert a.submit(face())
     await drain(a)
     data, filename, archive, meta = api.uploads[0]
@@ -92,7 +92,7 @@ async def test_uploads_a_crop_archived_and_tagged_into_the_album():
 async def test_whole_frame_and_existing_album():
     api = FakeAPI()
     api.albums["Porch"] = "a9"
-    a, _ = album(api, album="Porch", image="frame", archive=False)
+    a, _ = album(api, album="Porch", archive=False)  # the whole frame is the default
     a.submit(face())
     await drain(a)
     assert Image.open(io.BytesIO(api.uploads[0][0])).size == (640, 480)

@@ -49,7 +49,7 @@ Every setting can be changed later under **Reconfigure**.
 | Album name | `Who is there?` | Found by name or created; its id is stored |
 | Keep out of the timeline (archive) | on | Off puts the photos in the timeline, where recurring faces can form new people on their own |
 | Which faces | undecided and unknown | Or undecided only. Family at night can land beyond `unknown_distance`, so undecided only misses the main case |
-| What to upload | face with surroundings | A crop of about three face widths, never upscaled, or the whole frame |
+| What to upload | the whole frame | Or a crop of about three face widths, which Immich often finds no face in |
 | Delete unnamed photos after (days) | 7 | 0 keeps them. Named or favourited photos are always kept |
 | Uploads per camera per hour | 20 | Limits busy street-facing cameras |
 | Door faces per person in the library | 10 | On top of the 40 photo faces |
@@ -80,11 +80,14 @@ the album, the archive view, search, and on a person's page once named.
 
 ## Design decisions
 
-**A crop, not the whole frame (default).** Immich detects faces on the preview
-(1440 px by default). A 48 px face in a 2560 px frame shrinks to about 27 px
-there, below the library's 40 px minimum. A crop keeps the face's pixels,
-leaves out the street and anyone else in the frame, and is small to store.
-Crops under 1440 px are not scaled by Immich.
+**The whole frame, not a crop (default).** On 66 unnamed door faces, Immich's
+detector found the face in every whole frame (scaled to its 1440 px preview),
+but in only 29 crops of three face widths, 42 of seven, and 45 of a
+full-resolution 1440 px window: on a door face that fills more of the image it
+scores 0.3-0.68, under its 0.7 cutoff. A face Immich does not detect can only
+be drawn by hand, and a hand-drawn face has no embedding, so it never reaches
+the library. Immich measures faces on the preview, where a 1920 px frame is
+shrunk to 75 %, so door faces are accepted from 32 px instead of 40.
 
 **One frame per face per visit.** The best one by detection score times face
 size, taken while the track was undecided or unknown. It is chosen at the end
@@ -150,6 +153,33 @@ tracks (26 November to 4 December) showed both sides of the feature:
 
 Strangers have no door faces of their own, so they drift towards whoever has.
 That is what the photo safeguard above is for.
+
+### Through the integration (4 December)
+
+The 50 latest door recordings were replayed as a live RTSP stream into the
+real integration (engine, Immich ML, decision rules, door album), first with
+no door faces and then with 8 door faces named from that run's uploads.
+
+| | No door faces | 8 named door faces |
+|---|---|---|
+| Recordings with a name | 12 | 14 |
+| Wrong names | 0 | 0 |
+| Newly named | | Jonas in 3 (0.40-0.45), Markus in 2 |
+| No longer named | | Jonas (0.54) and Sofie (0.52), one recording each |
+| Uploads where Immich found a face | 9 of 20 | 11 of 33 |
+
+**Door faces are not validated yet.** The door faces came from the same
+recordings that were replayed, so the gains are inflated. The two losses
+happened despite that. A likely cause is the camera's own look in every door
+face (angle, fisheye, infrared), which brings all door tracks closer to
+everyone's door faces and shrinks the margins between household members. A
+fair test uses door faces from other recordings than the ones replayed, and
+checks whether the margin between household members shrinks. Until then the
+album stays off by default.
+
+Most uploads had no face Immich could detect: on these crops its detector
+scores most faces 0.3-0.68, under Immich's 0.7 cutoff, while the same faces
+scored at least 0.7 in the full frame. Those photos can't be named.
 
 ## Risks
 

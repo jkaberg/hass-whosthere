@@ -43,7 +43,7 @@ class DoorSettings:
     album: str = "Who is there?"
     archive: bool = True
     kinds: str = KINDS_ALL
-    image: str = IMAGE_CROP
+    image: str = IMAGE_FRAME
     keep_days: int = 7  # 0: keep
     per_hour: int = 20  # per camera
 
