@@ -1,0 +1,395 @@
+"""Setup: the face backend (Immich: its database and machine learning), then cameras as subentries."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.config_entries import (
+    SOURCE_RECONFIGURE,
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    ConfigSubentryFlow,
+    SubentryFlowResult,
+)
+from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import selector
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+import voluptuous as vol
+
+from .backend import IMMICH_RULES
+from .const import (
+    BACKEND_IMMICH,
+    CONF_ALBUM,
+    CONF_API_KEY,
+    CONF_API_URL,
+    CONF_ARCHIVE,
+    CONF_BACKEND,
+    CONF_CAMERA,
+    CONF_DB_HOST,
+    CONF_DB_NAME,
+    CONF_DB_PASSWORD,
+    CONF_DB_PORT,
+    CONF_DB_USER,
+    CONF_DOOR,
+    CONF_DOOR_FACES,
+    CONF_DOOR_IMAGE,
+    CONF_DOOR_KINDS,
+    CONF_DOOR_UPLOAD,
+    CONF_FPS,
+    CONF_KEEP_DAYS,
+    CONF_MAX_DISTANCE,
+    CONF_MIN_FACE_PX,
+    CONF_MIN_FACE_SCORE,
+    CONF_MIN_FRAMES,
+    CONF_MIN_MARGIN,
+    CONF_ML_URL,
+    CONF_OWNER,
+    CONF_PER_HOUR,
+    CONF_SESSION_TIMEOUT,
+    CONF_STREAM_MODE,
+    CONF_TRIGGERS,
+    CONF_UNKNOWN_DISTANCE,
+    CONF_WARMUP,
+    DEFAULTS,
+    DOMAIN,
+    DOOR_DEFAULTS,
+    STREAM_MODES,
+    SUBENTRY_CAMERA,
+)
+from .door import IMAGE_CROP, IMAGE_FRAME, KINDS_ALL, KINDS_UNDECIDED
+from .immich import ImmichAuthError, ImmichError, ImmichML
+from .immich_api import ImmichAPI
+from .immich_db import ImmichDB, ImmichSchemaError, ImmichUser
+from .triggers import TRIGGER_DOMAINS
+
+SERVER_DEFAULTS = {
+    CONF_ML_URL: "http://immich-machine-learning:3003",
+    CONF_DB_HOST: "database",
+    CONF_DB_PORT: 5432,
+    CONF_DB_USER: "postgres",
+    CONF_DB_NAME: "immich",
+}
+
+
+def _db(data: dict, owner: str | None = None) -> ImmichDB:
+    return ImmichDB(
+        data[CONF_DB_HOST], data[CONF_DB_PORT], data[CONF_DB_USER], data[CONF_DB_PASSWORD], data[CONF_DB_NAME], owner
+    )
+
+
+def _error(e: ImmichError) -> str:
+    if isinstance(e, ImmichAuthError):
+        return "invalid_auth"
+    if isinstance(e, ImmichSchemaError):
+        return "unsupported_schema"
+    return "cannot_connect"
+
+
+def _server_schema(d: dict) -> vol.Schema:
+    return vol.Schema(
+        {
+            vol.Required(CONF_ML_URL, default=d.get(CONF_ML_URL)): str,
+            vol.Required(CONF_DB_HOST, default=d.get(CONF_DB_HOST)): str,
+            vol.Required(CONF_DB_PORT, default=d.get(CONF_DB_PORT)): selector.NumberSelector(
+                selector.NumberSelectorConfig(min=1, max=65535, mode=selector.NumberSelectorMode.BOX)
+            ),
+            vol.Required(CONF_DB_USER, default=d.get(CONF_DB_USER)): str,
+            vol.Required(CONF_DB_PASSWORD, default=d.get(CONF_DB_PASSWORD, "")): selector.TextSelector(
+                selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+            ),
+            vol.Required(CONF_DB_NAME, default=d.get(CONF_DB_NAME)): str,
+        }
+    )
+
+
+def _door_schema(d: dict) -> vol.Schema:
+    return vol.Schema(
+        {
+            vol.Required(CONF_API_URL, default=d[CONF_API_URL]): str,
+            vol.Required(CONF_API_KEY, default=d.get(CONF_API_KEY, "")): selector.TextSelector(
+                selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+            ),
+            vol.Required(CONF_ALBUM, default=d[CONF_ALBUM]): str,
+            vol.Required(CONF_ARCHIVE, default=d[CONF_ARCHIVE]): bool,
+            vol.Required(CONF_DOOR_KINDS, default=d[CONF_DOOR_KINDS]): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=[KINDS_ALL, KINDS_UNDECIDED], translation_key="door_kinds")
+            ),
+            vol.Required(CONF_DOOR_IMAGE, default=d[CONF_DOOR_IMAGE]): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=[IMAGE_CROP, IMAGE_FRAME], translation_key="door_image")
+            ),
+            vol.Required(CONF_KEEP_DAYS, default=d[CONF_KEEP_DAYS]): _num(0, 365, 1),
+            vol.Required(CONF_PER_HOUR, default=d[CONF_PER_HOUR]): _num(1, 120, 1),
+            vol.Required(CONF_DOOR_FACES, default=d[CONF_DOOR_FACES]): _num(0, 40, 1),
+        }
+    )
+
+
+class WhosThereConfigFlow(ConfigFlow, domain=DOMAIN):
+    VERSION = 2
+
+    def __init__(self) -> None:
+        self._server: dict[str, Any] = {}
+        self._users: list[ImmichUser] = []
+        self._data: dict[str, Any] = {}  # the entry being set up or reconfigured
+        self._title = ""
+
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(cls, config_entry: ConfigEntry) -> dict[str, type[ConfigSubentryFlow]]:
+        return {SUBENTRY_CAMERA: CameraFlow}
+
+    async def _check_server(self, data: dict) -> dict[str, str]:
+        if not await ImmichML(async_get_clientsession(self.hass), data[CONF_ML_URL]).ping():
+            return {CONF_ML_URL: "ml_unreachable"}
+        try:
+            self._users = [u for u in await _db(data).users() if u.people]
+        except ImmichError as e:
+            return {"base": _error(e)}
+        return {} if self._users else {"base": "no_people"}
+
+    async def async_step_user(self, user_input: dict | None = None) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            user_input[CONF_DB_PORT] = int(user_input[CONF_DB_PORT])
+            errors = await self._check_server(user_input)
+            if not errors:
+                self._server = {CONF_BACKEND: BACKEND_IMMICH, **user_input}
+                return await self.async_step_owner()
+        d = {**SERVER_DEFAULTS, **(user_input or {})}
+        return self.async_show_form(step_id="user", data_schema=_server_schema(d), errors=errors)
+
+    async def async_step_owner(self, user_input: dict | None = None) -> ConfigFlowResult:
+        """Whose named people to recognise (Immich keeps people per user)."""
+        if user_input is None and len(self._users) == 1:
+            user_input = {CONF_OWNER: self._users[0].id}
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            owner = user_input[CONF_OWNER]
+            try:
+                await _db(self._server, owner).probe()
+            except ImmichError as e:
+                errors["base"] = _error(e)
+            else:
+                d = self._server
+                await self.async_set_unique_id(f"{d[CONF_DB_HOST]}:{d[CONF_DB_PORT]}/{d[CONF_DB_NAME]}/{owner}")
+                self._abort_if_unique_id_configured()
+                user = next(u for u in self._users if u.id == owner)
+                self._title = f"Immich ({user.name or user.email})"
+                self._data = {**self._server, CONF_OWNER: owner}
+                return await self.async_step_door()
+        options = [
+            selector.SelectOptionDict(value=u.id, label=f"{u.name or u.email} ({u.people})") for u in self._users
+        ]
+        return self.async_show_form(
+            step_id="owner",
+            errors=errors,
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_OWNER): selector.SelectSelector(selector.SelectSelectorConfig(options=options)),
+                }
+            ),
+        )
+
+    async def async_step_reconfigure(self, user_input: dict | None = None) -> ConfigFlowResult:
+        """New address or password for the same library."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            user_input[CONF_DB_PORT] = int(user_input[CONF_DB_PORT])
+            errors = await self._check_server(user_input)
+            if not errors and not any(u.id == entry.data[CONF_OWNER] for u in self._users):
+                errors = {"base": "owner_missing"}
+            if not errors:
+                self._data = {**entry.data, **user_input}
+                return await self.async_step_door()
+        d = {**entry.data, **(user_input or {})}
+        return self.async_show_form(step_id="reconfigure", data_schema=_server_schema(d), errors=errors)
+
+    async def async_step_door(self, user_input: dict | None = None) -> ConfigFlowResult:
+        """Optional: collect the faces the camera could not name in an Immich album."""
+        if user_input is not None:
+            if user_input[CONF_DOOR]:
+                return await self.async_step_door_settings()
+            return self._finish({**self._data, CONF_DOOR: False})
+        return self.async_show_form(
+            step_id="door",
+            data_schema=vol.Schema({vol.Required(CONF_DOOR, default=bool(self._data.get(CONF_DOOR))): bool}),
+        )
+
+    async def async_step_door_settings(self, user_input: dict | None = None) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            for k in (CONF_KEEP_DAYS, CONF_PER_HOUR, CONF_DOOR_FACES):
+                user_input[k] = int(user_input[k])
+            user_input[CONF_ALBUM] = user_input[CONF_ALBUM].strip()
+            errors = await self._check_api(user_input)
+            if not errors:
+                return self._finish({**self._data, **user_input, CONF_DOOR: True})
+        d = {**DOOR_DEFAULTS, **self._data, **(user_input or {})}
+        return self.async_show_form(step_id="door_settings", data_schema=_door_schema(d), errors=errors)
+
+    async def _check_api(self, d: dict) -> dict[str, str]:
+        """The server runs Immich 3, the key works, belongs to the chosen user and may read albums.
+        Upload and delete cannot be tried without side effects: refused later, they raise a repair issue."""
+        if not d[CONF_ALBUM]:
+            return {CONF_ALBUM: "album_name"}
+        api = ImmichAPI(async_get_clientsession(self.hass), d[CONF_API_URL], d[CONF_API_KEY])
+        try:
+            if (await api.version())[0] < 3:
+                return {CONF_API_URL: "api_old"}
+            if await api.user_id() != self._data[CONF_OWNER]:
+                return {CONF_API_KEY: "api_wrong_user"}
+            await api.find_album(d[CONF_ALBUM])
+        except ImmichAuthError:
+            return {CONF_API_KEY: "api_auth"}
+        except ImmichError:
+            return {CONF_API_URL: "api_unreachable"}
+        return {}
+
+    def _finish(self, data: dict) -> ConfigFlowResult:
+        if self.source == SOURCE_RECONFIGURE:
+            return self.async_update_reload_and_abort(self._get_reconfigure_entry(), data=data)
+        return self.async_create_entry(title=self._title, data=data)
+
+
+def _num(lo: float, hi: float, step: float) -> selector.NumberSelector:
+    return selector.NumberSelector(
+        selector.NumberSelectorConfig(min=lo, max=hi, step=step, mode=selector.NumberSelectorMode.BOX)
+    )
+
+
+def suggest_triggers(hass, camera: str) -> tuple[list[str], list[str]]:
+    """Triggers and warm-up sensors on the camera's own device: person, visitor
+    and doorbell sensors start recognition, motion arms it."""
+    reg = er.async_get(hass)
+    cam = reg.async_get(camera)
+    if cam is None or cam.device_id is None:
+        return [], []
+    triggers, warm = [], []
+    for e in er.async_entries_for_device(reg, cam.device_id):
+        if e.disabled_by is not None:
+            continue
+        dc = e.device_class or e.original_device_class or ""
+        key = f"{e.translation_key or ''} {e.entity_id}".casefold()
+        if e.domain == "event" and (dc == "doorbell" or "ring" in key or "doorbell" in key):
+            triggers.append(e.entity_id)
+        elif e.domain == "binary_sensor":
+            if any(k in key for k in ("person", "visitor", "doorbell", "ring")):
+                triggers.append(e.entity_id)
+            elif dc == "motion" or "motion" in key:
+                warm.append(e.entity_id)
+    return sorted(triggers), sorted(warm)
+
+
+def _camera_schema(d: dict, tuning: bool, door: bool = False) -> vol.Schema:
+    triggers = selector.EntitySelector(selector.EntitySelectorConfig(domain=TRIGGER_DOMAINS, multiple=True))
+    warm = selector.EntitySelector(selector.EntitySelectorConfig(domain="binary_sensor", multiple=True))
+    schema = {
+        vol.Required(CONF_CAMERA, default=d.get(CONF_CAMERA, vol.UNDEFINED)): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="camera")
+        ),
+        vol.Required(CONF_TRIGGERS, default=d.get(CONF_TRIGGERS, [])): triggers,
+        vol.Optional(CONF_WARMUP, default=d.get(CONF_WARMUP, [])): warm,
+        vol.Required(CONF_STREAM_MODE, default=d[CONF_STREAM_MODE]): selector.SelectSelector(
+            selector.SelectSelectorConfig(options=STREAM_MODES, translation_key="stream_mode")
+        ),
+    }
+    if door:
+        schema[vol.Required(CONF_DOOR_UPLOAD, default=d[CONF_DOOR_UPLOAD])] = bool
+    if tuning:
+        schema |= {
+            vol.Required(CONF_MAX_DISTANCE, default=d[CONF_MAX_DISTANCE]): _num(0.2, 0.8, 0.01),
+            vol.Required(CONF_MIN_MARGIN, default=d[CONF_MIN_MARGIN]): _num(0.0, 0.3, 0.01),
+            vol.Required(CONF_UNKNOWN_DISTANCE, default=d[CONF_UNKNOWN_DISTANCE]): _num(0.4, 1.0, 0.01),
+            vol.Required(CONF_MIN_FRAMES, default=d[CONF_MIN_FRAMES]): _num(1, 10, 1),
+            vol.Required(CONF_SESSION_TIMEOUT, default=d[CONF_SESSION_TIMEOUT]): _num(3, 30, 1),
+            vol.Required(CONF_FPS, default=d[CONF_FPS]): _num(1, 10, 0.5),
+            vol.Required(CONF_MIN_FACE_PX, default=d[CONF_MIN_FACE_PX]): _num(16, 300, 1),
+            vol.Required(CONF_MIN_FACE_SCORE, default=d[CONF_MIN_FACE_SCORE]): _num(0.3, 0.99, 0.01),
+        }
+    return vol.Schema(schema)
+
+
+class CameraFlow(ConfigSubentryFlow):
+    """Add or change one camera."""
+
+    def _defaults(self) -> dict:
+        entry = self._get_entry()
+        rt = getattr(entry, "runtime_data", None)
+        rules = rt.backend.recognizer.default_rules if rt else IMMICH_RULES
+        return {
+            **DEFAULTS,
+            CONF_MAX_DISTANCE: rules.max_distance,
+            CONF_MIN_MARGIN: rules.min_margin,
+            CONF_UNKNOWN_DISTANCE: rules.unknown_distance,
+        }
+
+    def _door_on(self) -> bool:
+        return bool(self._get_entry().data.get(CONF_DOOR))
+
+    def _taken(self, camera: str, own: str | None = None) -> bool:
+        return any(
+            s.data.get(CONF_CAMERA) == camera and s.subentry_id != own for s in self._get_entry().subentries.values()
+        )
+
+    def _title(self, camera: str) -> str:
+        state = self.hass.states.get(camera)
+        return state.name if state else camera
+
+    async def async_step_user(self, user_input: dict | None = None) -> SubentryFlowResult:
+        """Pick the camera; its device's sensors are suggested on the next step."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if self._taken(user_input[CONF_CAMERA]):
+                errors[CONF_CAMERA] = "camera_taken"
+            else:
+                self._camera = user_input[CONF_CAMERA]
+                return await self.async_step_triggers()
+        schema = vol.Schema(
+            {vol.Required(CONF_CAMERA): selector.EntitySelector(selector.EntitySelectorConfig(domain="camera"))}
+        )
+        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+
+    async def async_step_triggers(self, user_input: dict | None = None) -> SubentryFlowResult:
+        camera = self._camera
+        if user_input is not None:
+            return self.async_create_entry(
+                title=self._title(camera), data={CONF_CAMERA: camera, **user_input}, unique_id=camera
+            )
+        triggers, warm = suggest_triggers(self.hass, camera)
+        d = {**self._defaults(), CONF_TRIGGERS: triggers, CONF_WARMUP: warm}
+        schema = _camera_schema(d, tuning=False, door=self._door_on()).schema
+        schema = vol.Schema({k: v for k, v in schema.items() if str(k) != CONF_CAMERA})
+        return self.async_show_form(
+            step_id="triggers", data_schema=schema, description_placeholders={"camera": self._title(camera)}
+        )
+
+    async def async_step_reconfigure(self, user_input: dict | None = None) -> SubentryFlowResult:
+        sub = self._get_reconfigure_subentry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            for k in (CONF_MIN_FRAMES, CONF_MIN_FACE_PX):
+                user_input[k] = int(user_input[k])
+            if self._taken(user_input[CONF_CAMERA], sub.subentry_id):
+                errors[CONF_CAMERA] = "camera_taken"
+            else:
+                # keep only what differs from the defaults, so better defaults
+                # in a later version still reach this camera
+                defaults = self._defaults()
+                user_input = {
+                    k: v
+                    for k, v in user_input.items()
+                    if k not in defaults or k in (CONF_STREAM_MODE,) or v != defaults[k]
+                }
+                return self.async_update_and_abort(
+                    self._get_entry(),
+                    sub,
+                    data=user_input,
+                    title=self._title(user_input[CONF_CAMERA]),
+                    unique_id=user_input[CONF_CAMERA],
+                )
+        d = {**self._defaults(), **sub.data, **(user_input or {})}
+        schema = _camera_schema(d, tuning=True, door=self._door_on())
+        return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)

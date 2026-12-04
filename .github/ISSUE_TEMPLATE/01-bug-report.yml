@@ -1,0 +1,85 @@
+name: Bug report
+description: File a bug report.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A wrong or missing name is usually a threshold: check [Tuning](https://github.com/jkaberg/hass-whosthere/blob/main/docs/tuning.md) first.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Also tell us what you expected Who's There to do.
+      placeholder: "Example: Anna rang the doorbell and was reported as Unknown."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps-to-reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Walk up to the camera ...
+        2. Trigger ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: input
+    id: home-assistant-version
+    attributes:
+      label: Home Assistant version
+      placeholder: 2026.x.x
+    validations:
+      required: true
+
+  - type: input
+    id: integration-version
+    attributes:
+      label: Who's There version
+      placeholder: Version from HACS or manifest
+    validations:
+      required: true
+
+  - type: input
+    id: immich-version
+    attributes:
+      label: Immich version, and where Immich ML runs
+      placeholder: "Example: Immich 2.3.1, ML on CPU (release image)"
+    validations:
+      required: true
+
+  - type: input
+    id: camera
+    attributes:
+      label: Camera and trigger
+      description: The camera model and the integration it comes from, and the entity that starts a visit.
+      placeholder: "Example: Reolink D340P, Reolink integration, binary_sensor.door_person"
+    validations:
+      required: true
+
+  - type: textarea
+    id: attributes
+    attributes:
+      label: Recognition attributes
+      description: |
+        The attributes of `binary_sensor.<camera>_recognizing_faces` (Developer tools → States) right after the visit. `last_visits` shows what the last visits saw. Redact names if you like.
+      render: yaml
+
+  - type: textarea
+    id: relevant-log-output
+    attributes:
+      label: Relevant log output
+      description: |
+        Please paste relevant **debug** logs. Redact addresses, passwords and names you would rather not share.
+        To enable debug logging, see [Debug logging](https://github.com/jkaberg/hass-whosthere#debug-logging).
+
+        ⚠️ Issues without valid debug logs will be automatically closed.
+      placeholder: |
+        2026-12-04 12:00:00.123 DEBUG (MainThread) [custom_components.whosthere] ...
+      render: shell
+    validations:
+      required: true

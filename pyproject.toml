@@ -1,0 +1,77 @@
+[project]
+name = "whosthere"
+version = "0.1.0"
+description = "Home Assistant custom integration recognising faces at a camera against the people named in Immich"
+readme = "README.md"
+# The lock is for the latest HA line, which needs 3.14.2. The HA floor
+# (hacs.json) runs on 3.13 and is tested outside the lock (ci.yml).
+requires-python = ">=3.14.2"
+license = { text = "MIT" }
+authors = [{ name = "Joel Kåberg" }]
+
+[project.urls]
+Homepage = "https://github.com/jkaberg/hass-whosthere"
+Issues = "https://github.com/jkaberg/hass-whosthere/issues"
+
+# A Home Assistant custom integration, not a wheel: uv manages the
+# environment and the lock file only.
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    # HA brings Pillow; numpy and av come with its `stream` integration, and
+    # PyTurboJPEG with `camera`, which the bare test harness does not install.
+    "asyncpg>=0.29.0",
+    "av",
+    "numpy",
+    "pytest-cov",
+    "pytest-homeassistant-custom-component==0.13.375",
+    "pyturbojpeg",
+    "ruff",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = [
+    "ASYNC",  # blocking calls in async defs
+    "B",      # bugbear
+    "C4",     # comprehensions
+    "E",      # pycodestyle
+    "F",      # pyflakes
+    "G",      # logging format: lazy %s, never f-strings
+    "I",      # import order
+    "LOG",    # logging misuse
+    "PERF",   # obvious performance traps
+    "PIE",
+    "RET",
+    "RUF",
+    "SIM",
+    "T20",    # no print (tools/ is exempt below)
+    "UP",     # pyupgrade
+    "W",      # pycodestyle warnings
+]
+ignore = [
+    "ASYNC109",  # a `timeout` argument passed on to aiohttp is HA's own style
+    "RUF012",    # HA entities declare `_attr_*` lists on the class
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Command-line tools: they print, block in async code that is their own loop,
+# open files in one-liners, and call each lambda in the iteration that makes it.
+"tools/**" = ["T20", "ASYNC", "SIM115", "B023", "E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["custom_components"]
+force-sort-within-sections = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.coverage.run]
+source = ["custom_components/whosthere"]

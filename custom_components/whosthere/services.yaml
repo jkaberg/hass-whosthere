@@ -1,0 +1,26 @@
+benchmark:
+  fields:
+    runs:
+      default: 3
+      selector:
+        number:
+          min: 1
+          max: 10
+    variants:
+      selector:
+        object:
+    sub:
+      default: true
+      selector:
+        boolean:
+    flv:
+      default: true
+      selector:
+        boolean:
+    deep:
+      default: false
+      selector:
+        boolean:
+    reolink_enc:
+      selector:
+        object:

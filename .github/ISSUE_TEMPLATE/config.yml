@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Tuning and wrong names
+    url: https://github.com/jkaberg/hass-whosthere/blob/main/docs/tuning.md
+    about: How a name is decided, every threshold, and how to read a result's distance and margin.

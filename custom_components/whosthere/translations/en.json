@@ -1,0 +1,268 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Immich",
+        "description": "Who's There reads the named people's faces straight from Immich's database (read-only) and recognises with Immich machine learning. Nothing is copied by hand, and nothing is written to Immich unless you turn on the door album.",
+        "data": {
+          "ml_url": "Immich machine-learning URL",
+          "db_host": "Database host",
+          "db_port": "Database port",
+          "db_user": "Database user",
+          "db_password": "Database password",
+          "db_name": "Database name"
+        },
+        "data_description": {
+          "ml_url": "Used for every frame. Usually http://immich-machine-learning:3003.",
+          "db_host": "Immich's Postgres. In Immich's Docker Compose the service is called 'database'; Home Assistant must be on the same network or the port must be reachable.",
+          "db_user": "Read access is enough: SELECT on person, person_group, asset_face, face_search, asset, \"user\", system_metadata, asset_face_audit and person_audit."
+        }
+      },
+      "owner": {
+        "title": "Whose people",
+        "description": "Immich keeps named people per user. Recognise this user's people.",
+        "data": {
+          "owner": "Immich user"
+        }
+      },
+      "reconfigure": {
+        "title": "Immich",
+        "data": {
+          "ml_url": "Immich machine-learning URL",
+          "db_host": "Database host",
+          "db_port": "Database port",
+          "db_user": "Database user",
+          "db_password": "Database password",
+          "db_name": "Database name"
+        },
+        "data_description": {
+          "ml_url": "Used for every frame. Usually http://immich-machine-learning:3003.",
+          "db_host": "Immich's Postgres. In Immich's Docker Compose the service is called 'database'; Home Assistant must be on the same network or the port must be reachable.",
+          "db_user": "Read access is enough: SELECT on person, person_group, asset_face, face_search, asset, \"user\", system_metadata, asset_face_audit and person_audit."
+        }
+      },
+      "door": {
+        "title": "Learn from the door",
+        "description": "Optional. Faces the camera sees but cannot name can be uploaded to an Immich album. Name them there, and the face library learns the door's own light, lens and angles. This stores visitors' faces in Immich, strangers included, until they expire.",
+        "data": {
+          "door_album": "Collect unnamed faces in an Immich album"
+        }
+      },
+      "door_settings": {
+        "title": "Door album",
+        "description": "Needs an Immich API key of the same Immich user, with the permissions asset.upload, asset.delete, album.read, album.create, albumAsset.create and user.read.",
+        "data": {
+          "api_url": "Immich server URL",
+          "api_key": "API key",
+          "album": "Album name",
+          "archive": "Keep out of the timeline (archive)",
+          "door_kinds": "Which faces",
+          "door_image": "What to upload",
+          "keep_days": "Delete unnamed photos after (days)",
+          "per_hour": "Uploads per camera per hour",
+          "door_faces": "Door faces per person in the library"
+        },
+        "data_description": {
+          "api_url": "The Immich server itself (port 2283), not machine learning.",
+          "archive": "On: the photos stay out of the timeline, memories and the map, and faces of people not yet in Immich never form a new person on their own; name them on the photo. Off: the photos join the timeline.",
+          "door_kinds": "Unknown faces include family at night, when they look less like their photos.",
+          "door_image": "The face with its surroundings keeps the face sharp in Immich and leaves out the street.",
+          "keep_days": "Photos where no face has a name, and that are not favourites, go to Immich's trash. 0 keeps them.",
+          "door_faces": "On top of the 40 newest photos per person. A door face only helps name someone when their ordinary photos agree too."
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "The database rejected the user or password, or the user may not read Immich's tables.",
+      "cannot_connect": "Cannot reach Immich's database.",
+      "unsupported_schema": "This does not look like a supported Immich database (Immich 3.x).",
+      "ml_unreachable": "Cannot reach Immich machine learning (/ping).",
+      "no_people": "No Immich user has named people yet.",
+      "owner_missing": "The Immich user of this entry no longer has named people in this database.",
+      "album_name": "Give the album a name.",
+      "api_unreachable": "Cannot reach the Immich server.",
+      "api_auth": "Immich refused the API key, or the key lacks a permission.",
+      "api_old": "The door album needs Immich 3 or newer.",
+      "api_wrong_user": "This API key belongs to another Immich user than the one whose people are recognised."
+    },
+    "abort": {
+      "already_configured": "This Immich user's library is already set up.",
+      "reconfigure_successful": "Saved."
+    }
+  },
+  "config_subentries": {
+    "camera": {
+      "entry_type": "Camera",
+      "initiate_flow": {
+        "user": "Add camera",
+        "reconfigure": "Change camera"
+      },
+      "step": {
+        "user": {
+          "title": "Camera",
+          "data": {
+            "camera": "Camera"
+          },
+          "data_description": {
+            "camera": "Use the full-resolution stream (Reolink: the 'Clear' camera; UniFi Protect: 'High')."
+          }
+        },
+        "reconfigure": {
+          "title": "Camera",
+          "data": {
+            "camera": "Camera",
+            "triggers": "Triggers",
+            "warmup": "Motion sensors",
+            "stream_mode": "Response",
+            "max_distance": "Max face distance",
+            "min_margin": "Min margin to the next person",
+            "min_frames": "Frames before a name",
+            "session_timeout": "Visit timeout (s)",
+            "fps": "Frames per second while recognising",
+            "min_face_px": "Min face size (px)",
+            "min_face_score": "Min face detection score",
+            "unknown_distance": "Unknown beyond",
+            "door_upload": "Send unnamed faces to the door album"
+          },
+          "data_description": {
+            "camera": "Use the full-resolution stream (Reolink: the 'Clear' camera; UniFi Protect: 'High').",
+            "triggers": "Binary sensors (person, visitor) or event entities (doorbell ring).",
+            "max_distance": "Distance of the face's averaged frames to the person in Immich. Lower is stricter.",
+            "min_margin": "How much closer the best person must be than the next one.",
+            "min_frames": "A face's frames are averaged; a name is published once this many frames are in the average and it passes the distance and margin.",
+            "unknown_distance": "A face whose closest person is further than this shows as Unknown. Between max distance and this, the face is left undecided rather than called Unknown."
+          }
+        },
+        "triggers": {
+          "title": "When to look at {camera}",
+          "description": "Suggested from the camera's own sensors. Triggers (person, visitor, doorbell) start recognition. Motion sensors start looking for faces early, so a face is often named before the camera reports a person.",
+          "data": {
+            "triggers": "Triggers",
+            "warmup": "Motion sensors",
+            "stream_mode": "Response",
+            "door_upload": "Send unnamed faces to the door album"
+          },
+          "data_description": {
+            "triggers": "Binary sensors (person, visitor) or event entities (doorbell ring).",
+            "stream_mode": "Instant keeps the stream connected so recognition starts within about 0.1 s."
+          }
+        }
+      },
+      "error": {
+        "camera_taken": "This camera is already set up."
+      },
+      "abort": {
+        "reconfigure_successful": "Saved."
+      }
+    }
+  },
+  "selector": {
+    "stream_mode": {
+      "options": {
+        "always": "Instant: always connected (about 2 % of one CPU core)",
+        "motion": "Low power: connect on motion (about 1-2 s slower on a cold start)",
+        "trigger": "Lowest power: connect on trigger only (slowest)"
+      }
+    },
+    "door_kinds": {
+      "options": {
+        "all": "Undecided and unknown",
+        "undecided": "Undecided only (close to someone)"
+      }
+    },
+    "door_image": {
+      "options": {
+        "crop": "The face with its surroundings",
+        "frame": "The whole frame"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "gallery": {
+        "name": "Known people"
+      },
+      "people": {
+        "name": "People in view"
+      }
+    },
+    "event": {
+      "face": {
+        "name": "Face recognition",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "recognized": "Recognized",
+              "unknown": "Unknown"
+            }
+          }
+        }
+      }
+    },
+    "image": {
+      "face_image": {
+        "name": "Last face"
+      }
+    },
+    "binary_sensor": {
+      "recognizing": {
+        "name": "Recognizing faces"
+      }
+    },
+    "switch": {
+      "enabled": {
+        "name": "Face recognition"
+      }
+    },
+    "button": {
+      "recognize": {
+        "name": "Recognize face now"
+      },
+      "refresh": {
+        "name": "Re-read face library"
+      }
+    }
+  },
+  "issues": {
+    "unsupported_schema": {
+      "title": "Who's There cannot read the Immich library",
+      "description": "The face library query failed, most likely because an Immich update changed its database: {error}. Recognition continues with the last copy of the library; update Who's There."
+    },
+    "door_auth": {
+      "title": "Who's There cannot upload to Immich",
+      "description": "The door album is paused: Immich refused the API key ({error}). Recognition is not affected. Give the key the permissions listed in the setup, then reconfigure the entry."
+    }
+  },
+  "services": {
+    "benchmark": {
+      "name": "Benchmark",
+      "description": "Time every step of the pipeline against the first configured camera (cold and hot stream starts, encoding, face model, snapshot).",
+      "fields": {
+        "runs": {
+          "name": "Runs",
+          "description": "Repetitions per test."
+        },
+        "variants": {
+          "name": "FFmpeg variants",
+          "description": "Names of the open-option sets to test (current, small_probe, tiny_probe)."
+        },
+        "sub": {
+          "name": "Sub stream",
+          "description": "Also time the low-resolution stream."
+        },
+        "flv": {
+          "name": "FLV",
+          "description": "Also time HTTP-FLV."
+        },
+        "deep": {
+          "name": "Deep",
+          "description": "Time each stage of a stream start separately (connect, first packet, keyframe, decode)."
+        },
+        "reolink_enc": {
+          "name": "Reolink encoder settings",
+          "description": "Instead of the benchmark: try these Reolink encoder settings on the first camera and save the timings."
+        }
+      }
+    }
+  }
+}
