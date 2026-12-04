@@ -148,11 +148,13 @@
             "triggers": "Triggers",
             "warmup": "Motion sensors",
             "stream_mode": "Response",
-            "door_upload": "Send unnamed faces to the door album"
+            "door_upload": "Send unnamed faces to the door album",
+            "speaker": "Speaker for messages"
           },
           "data_description": {
             "camera": "Use the full-resolution stream (Reolink: the 'Clear' camera; UniFi Protect: 'High').",
-            "triggers": "Binary sensors (person, visitor) or event entities (doorbell ring)."
+            "triggers": "Binary sensors (person, visitor) or event entities (doorbell ring).",
+            "speaker": "Adds a media player that plays recordings and text-to-speech on the camera's speaker, over its two-way audio. Offered for cameras with two-way audio."
           },
           "sections": {
             "tuning": {
@@ -184,11 +186,13 @@
             "triggers": "Triggers",
             "warmup": "Motion sensors",
             "stream_mode": "Response",
-            "door_upload": "Send unnamed faces to the door album"
+            "door_upload": "Send unnamed faces to the door album",
+            "speaker": "Speaker for messages"
           },
           "data_description": {
             "triggers": "Binary sensors (person, visitor) or event entities (doorbell ring).",
-            "stream_mode": "Instant keeps the stream connected so recognition starts within about 0.1 s."
+            "stream_mode": "Instant keeps the stream connected so recognition starts within about 0.1 s.",
+            "speaker": "Adds a media player that plays recordings and text-to-speech on the camera's speaker, over its two-way audio. Offered for cameras with two-way audio."
           }
         }
       },
@@ -266,6 +270,11 @@
       "refresh": {
         "name": "Re-read face library"
       }
+    },
+    "media_player": {
+      "speaker": {
+        "name": "Speaker"
+      }
     }
   },
   "issues": {
@@ -308,6 +317,17 @@
           "description": "Instead of the benchmark: try these Reolink encoder settings on the first camera and save the timings."
         }
       }
+    }
+  },
+  "exceptions": {
+    "speaker_no_go2rtc": {
+      "message": "The speaker needs the go2rtc integration, which is part of the default configuration."
+    },
+    "speaker_no_rtsp": {
+      "message": "The camera gives no RTSP stream, so its two-way audio cannot be reached. Reolink: set the protocol to RTSP in the integration's options."
+    },
+    "speaker_failed": {
+      "message": "The camera's speaker did not play: {error}"
     }
   }
 }

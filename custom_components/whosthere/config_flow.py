@@ -52,6 +52,7 @@ from .const import (
     CONF_OWNER,
     CONF_PER_HOUR,
     CONF_SESSION_TIMEOUT,
+    CONF_SPEAKER,
     CONF_STREAM_MODE,
     CONF_TRIGGERS,
     CONF_UNKNOWN_DISTANCE,
@@ -66,6 +67,7 @@ from .door import IMAGE_CROP, IMAGE_FRAME, KINDS_ALL, KINDS_UNDECIDED
 from .immich import ImmichAuthError, ImmichError, ImmichML
 from .immich_api import ImmichAPI
 from .immich_db import ImmichDB, ImmichSchemaError, ImmichUser
+from .talk import can_speak
 from .triggers import TRIGGER_DOMAINS
 
 SERVER_DEFAULTS = {
@@ -367,7 +369,7 @@ def suggest_triggers(hass, camera: str) -> tuple[list[str], list[str]]:
     return sorted(triggers), sorted(warm)
 
 
-def _camera_schema(d: dict, tuning: bool, door: bool = False) -> vol.Schema:
+def _camera_schema(d: dict, tuning: bool, door: bool = False, speaker: bool = False) -> vol.Schema:
     triggers = selector.EntitySelector(selector.EntitySelectorConfig(domain=TRIGGER_DOMAINS, multiple=True))
     warm = selector.EntitySelector(selector.EntitySelectorConfig(domain="binary_sensor", multiple=True))
     schema = {
@@ -382,6 +384,8 @@ def _camera_schema(d: dict, tuning: bool, door: bool = False) -> vol.Schema:
     }
     if door:
         schema[vol.Required(CONF_DOOR_UPLOAD, default=d[CONF_DOOR_UPLOAD])] = bool
+    if speaker:
+        schema[vol.Required(CONF_SPEAKER, default=d[CONF_SPEAKER])] = bool
     if tuning:
         schema[vol.Required(SECTION_TUNING)] = section(vol.Schema(_tuning_schema(d)), {"collapsed": True})
     return vol.Schema(schema)
@@ -469,7 +473,8 @@ class CameraFlow(ConfigSubentryFlow):
             )
         triggers, warm = suggest_triggers(self.hass, camera)
         d = {**self._defaults(), CONF_TRIGGERS: triggers, CONF_WARMUP: warm}
-        schema = _camera_schema(d, tuning=False, door=self._door_on()).schema
+        speaker = can_speak(self.hass, camera)
+        schema = _camera_schema(d, tuning=False, door=self._door_on(), speaker=speaker).schema
         schema = vol.Schema({k: v for k, v in schema.items() if str(k) != CONF_CAMERA})
         return self.async_show_form(
             step_id="triggers", data_schema=schema, description_placeholders={"camera": self._title(camera)}
@@ -501,5 +506,7 @@ class CameraFlow(ConfigSubentryFlow):
                     unique_id=user_input[CONF_CAMERA],
                 )
         d = {**self._defaults(), **sub.data, **(user_input or {})}
-        schema = _camera_schema(d, tuning=True, door=self._door_on())
+        # offered for a camera with two-way audio; kept visible once on, so it can be turned off
+        speaker = bool(d[CONF_SPEAKER]) or can_speak(self.hass, d[CONF_CAMERA])
+        schema = _camera_schema(d, tuning=True, door=self._door_on(), speaker=speaker)
         return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)

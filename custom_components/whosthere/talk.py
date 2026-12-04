@@ -1,0 +1,231 @@
+"""Play audio on a camera's speaker over its two-way audio channel.
+
+Home Assistant's two-way audio lets the browser talk through a camera: the
+frontend sends its microphone over WebRTC to go2rtc, which forwards it on the
+camera's RTSP backchannel. The speaker plays a file the same way, without a
+browser: go2rtc's play call (`POST /api/streams?dst=<stream>&src=<file>`) has
+ffmpeg read the file and sends it on the backchannel. `#audio=auto` lets go2rtc
+pick a codec the camera takes (a Reolink doorbell wants PCMU at 8 kHz), and
+`#input=file` reads it at its own pace, so a short clip is not sent at once.
+
+A doorbell buffers what it gets for a second or two before it plays it, and
+drops that buffer when the talk session closes. go2rtc closes it one second
+after the file ends, so a short greeting lost most of itself and came out as
+hiss (measured on a Reolink doorbell: the last 0.9 s of every clip was gone).
+Each clip is therefore rendered here first, with silence added at the end, and
+served to go2rtc from a short-lived URL. go2rtc refuses a source with spaces,
+so it cannot be told to add the silence itself.
+
+The speaker uses a go2rtc stream of its own. Home Assistant names its streams
+after the camera entity and adds them only when someone opens the camera,
+rewriting the source as it goes; sharing that name would fight over it.
+
+go2rtc's address and session come from the go2rtc integration. Home Assistant
+runs go2rtc on a unix socket with generated credentials, and does not offer
+them any other way.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+import time
+
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
+from homeassistant.components.camera import async_get_stream_source
+from homeassistant.components.http import HomeAssistantView
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.network import NoURLAvailableError, get_url
+from yarl import URL
+
+_LOGGER = logging.getLogger(__name__)
+
+GO2RTC = "go2rtc"  # where the go2rtc integration keeps its url and session
+_TIMEOUT = ClientTimeout(total=15)  # a play call dials the camera first
+
+PAD_S = 2.5  # silence after a clip, so the camera plays what it has buffered
+RENDER_TIMEOUT_S = 30  # text-to-speech is made while ffmpeg reads it
+MAX_CLIP_BYTES = 20 * 1024 * 1024  # about 10 minutes at 16 kHz
+CLIP_TTL_S = 300
+CLIP_PATH = "/api/whosthere/speaker/{token}.wav"
+CLIPS = "whosthere_speaker_clips"  # hass.data: token -> (wav, expires)
+
+
+class TalkError(Exception):
+    """The speaker could not play. `key` names the translated message."""
+
+    def __init__(self, key: str, detail: str = "") -> None:
+        super().__init__(detail or key)
+        self.key = key
+        self.detail = detail
+
+
+def go2rtc_api(hass: HomeAssistant) -> tuple[ClientSession, URL] | None:
+    """go2rtc's session and base URL, or None while go2rtc is not set up."""
+    cfg = hass.data.get(GO2RTC)
+    url, session = getattr(cfg, "url", None), getattr(cfg, "session", None)
+    if not url or session is None:
+        return None
+    return session, URL(url)
+
+
+def has_two_way_audio(hass: HomeAssistant, camera: str) -> bool:
+    """Whether the camera's integration says the camera and its stream take
+    audio back (Home Assistant 2026.11 and later; Reolink over RTSP)."""
+    component = hass.data.get("camera")
+    entity = component.get_entity(camera) if component is not None else None
+    caps = getattr(entity, "camera_entity_capabilities", None)
+    return bool(getattr(caps, "two_way_audio", False))
+
+
+def can_speak(hass: HomeAssistant, camera: str) -> bool:
+    return go2rtc_api(hass) is not None and has_two_way_audio(hass, camera)
+
+
+class ClipView(HomeAssistantView):
+    """Serves rendered clips to go2rtc. The token is the access control: go2rtc
+    fetches without Home Assistant credentials, as it does a TTS proxy URL."""
+
+    url = CLIP_PATH.replace("{token}", "{token:[A-Za-z0-9_-]+}")
+    name = "api:whosthere:speaker"
+    requires_auth = False
+
+    async def get(self, request: web.Request, token: str) -> web.Response:
+        clip = request.app["hass"].data.get(CLIPS, {}).get(token)
+        if clip is None or clip[1] < time.monotonic():
+            return web.Response(status=404)
+        return web.Response(body=clip[0], content_type="audio/wav")
+
+
+def register_view(hass: HomeAssistant) -> None:
+    if hass.http is not None and CLIPS not in hass.data:
+        hass.http.register_view(ClipView())
+    hass.data.setdefault(CLIPS, {})
+
+
+async def render(hass: HomeAssistant, url: str) -> bytes:
+    """`url` decoded to mono 16 kHz WAV with PAD_S of silence at the end."""
+    binary = "ffmpeg"
+    try:
+        from homeassistant.components.ffmpeg import get_ffmpeg_manager
+
+        binary = get_ffmpeg_manager(hass).binary
+    except Exception:
+        pass
+    args = [binary, "-hide_banner", "-v", "error", "-i", url, "-vn", "-ac", "1", "-ar", "16000"]
+    args += ["-af", f"apad=pad_dur={PAD_S}", "-f", "wav", "-"]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+    except OSError as e:
+        raise TalkError("speaker_failed", f"ffmpeg: {e}") from e
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), RENDER_TIMEOUT_S)
+    except TimeoutError as e:
+        proc.kill()
+        raise TalkError("speaker_failed", "ffmpeg took too long to read the media") from e
+    if proc.returncode != 0 or len(out) <= 44:  # a WAV header and nothing else
+        detail = err.decode(errors="replace").strip().splitlines()
+        raise TalkError(
+            "speaker_failed", f"ffmpeg could not read the media: {detail[-1] if detail else proc.returncode}"
+        )
+    if len(out) > MAX_CLIP_BYTES:
+        raise TalkError("speaker_failed", "the media is too long for the speaker")
+    return _with_sizes(out)
+
+
+def _with_sizes(wav: bytes) -> bytes:
+    """ffmpeg writing to a pipe cannot go back to fill in the RIFF and data
+    sizes: fill them in now that the whole clip is here."""
+    out = bytearray(wav)
+    out[4:8] = (len(out) - 8).to_bytes(4, "little")
+    pos = 12
+    while pos + 8 <= len(out):
+        size = int.from_bytes(out[pos + 4 : pos + 8], "little")
+        if out[pos : pos + 4] == b"data":
+            out[pos + 4 : pos + 8] = (len(out) - pos - 8).to_bytes(4, "little")
+            break
+        pos += 8 + size + (size & 1)
+    return bytes(out)
+
+
+class Talkback:
+    """One camera's speaker, as a go2rtc stream named `name`."""
+
+    def __init__(self, hass: HomeAssistant, camera: str, name: str) -> None:
+        self.hass = hass
+        self.camera = camera
+        self.name = name
+        self._source: str | None = None  # the source this stream was added with
+
+    async def play(self, url: str) -> None:
+        """Start playing `url` (anything ffmpeg reads). Returns once go2rtc has
+        the camera's backchannel; playing goes on in go2rtc. A new clip stops
+        the one still playing."""
+        source = await async_get_stream_source(self.hass, self.camera)
+        if not source or URL(source).scheme not in ("rtsp", "rtsps"):
+            raise TalkError("speaker_no_rtsp")
+        clip_url = self._serve(await render(self.hass, url))
+        if source != self._source or not await self._exists():
+            await self._request("PUT", name=self.name, src=source)
+            self._source = source
+        await self._request("POST", dst=self.name, src=f"ffmpeg:{clip_url}#audio=auto#input=file")
+
+    def _serve(self, wav: bytes) -> str:
+        """Keep the clip for go2rtc to fetch, and forget expired ones."""
+        clips = self.hass.data.setdefault(CLIPS, {})
+        now = time.monotonic()
+        for token in [t for t, (_, expires) in clips.items() if expires < now]:
+            del clips[token]
+        token = secrets.token_urlsafe(24)
+        clips[token] = (wav, now + CLIP_TTL_S)
+        try:  # go2rtc runs next to Home Assistant: the internal URL first
+            base = get_url(self.hass, allow_external=False)
+        except NoURLAvailableError:
+            try:
+                base = get_url(self.hass)
+            except NoURLAvailableError as e:
+                raise TalkError("speaker_failed", "Home Assistant has no URL for go2rtc to fetch the clip from") from e
+        return base + CLIP_PATH.format(token=token)
+
+    async def stop(self) -> None:
+        """Play nothing: go2rtc stops what it is playing into the stream."""
+        if await self._exists():
+            await self._request("POST", dst=self.name, src="")
+
+    async def playing(self) -> bool:
+        """A clip being played shows as a second producer next to the camera."""
+        info = await self._request("GET", src=self.name, missing_ok=True)
+        return isinstance(info, dict) and len(info.get("producers") or []) > 1
+
+    async def remove(self) -> None:
+        if go2rtc_api(self.hass) is None:
+            return
+        try:
+            await self._request("DELETE", src=self.name, missing_ok=True)
+        except TalkError as e:
+            _LOGGER.debug("%s: could not remove go2rtc stream: %s", self.camera, e)
+        self._source = None
+
+    async def _exists(self) -> bool:
+        return await self._request("GET", src=self.name, missing_ok=True) is not None
+
+    async def _request(self, method: str, missing_ok: bool = False, **params: str) -> dict | None:
+        api = go2rtc_api(self.hass)
+        if api is None:
+            raise TalkError("speaker_no_go2rtc")
+        session, base = api
+        url = base.with_path(base.path.rstrip("/") + "/api/streams")
+        try:
+            async with session.request(method, url, params=params, timeout=_TIMEOUT) as r:
+                if r.status == 404 and missing_ok:
+                    return None
+                if r.status >= 400:
+                    raise TalkError("speaker_failed", (await r.text()).strip() or f"HTTP {r.status}")
+                if r.content_type == "application/json":
+                    return await r.json()
+                return {}
+        except (ClientError, TimeoutError) as e:
+            raise TalkError("speaker_failed", str(e) or type(e).__name__) from e

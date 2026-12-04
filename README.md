@@ -77,6 +77,8 @@ Who's There copies the newest 40 usable faces of each named person. This takes a
 3. Keep **Response** on **Instant**. Recognition then starts within a tenth of a second, for about 2 % of one CPU core. Pick another option only to save camera bandwidth.
 4. Walk up to the camera and watch `sensor.<camera>_people_in_view`. `event.<camera>_face_recognition` shows the distance and margin of each result. Change the thresholds under **Reconfigure** on the camera. [docs/tuning.md](docs/tuning.md) explains them.
 
+A camera with two-way audio, such as a Reolink doorbell, also offers **Speaker for messages**. It adds a media player for greetings and other messages on the camera's speaker. See [docs/speaker.md](docs/speaker.md).
+
 ## Entities
 
 Each camera gets its own device:
@@ -89,6 +91,7 @@ Each camera gets its own device:
 | `image.<camera>_last_face` | A picture of the last face, named or not |
 | `switch.<camera>_face_recognition` | Turns recognition off |
 | `button.<camera>_recognize_face_now` | Starts recognition for 10 seconds |
+| `media_player.<camera>_speaker` | Optional. Plays text-to-speech and recordings on the camera's speaker, eg a greeting when a known face unlocks the door. See [docs/speaker.md](docs/speaker.md) |
 
 These entities use the Who's There logo as their icon, so you can tell them from the camera's own. The face picture shows the face. The switch is under Configuration, the binary sensor under Diagnostic.
 
@@ -129,6 +132,7 @@ The door album is optional and off by default. It uploads faces the camera could
 - [Latency](docs/latency.md): what each step costs, and the end-to-end replay of real recordings
 - [Design](docs/design.md): latency budget and edge cases
 - [Door album](docs/door-album.md): the optional album for faces the camera couldn't name
+- [Speaker](docs/speaker.md): the optional media player on a doorbell's speaker, and a greeting for whoever the door opens for
 
 ## Help and feedback
 

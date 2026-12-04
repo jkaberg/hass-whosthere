@@ -37,6 +37,7 @@ from .const import (
     CONF_MIN_FRAMES,
     CONF_MIN_MARGIN,
     CONF_SESSION_TIMEOUT,
+    CONF_SPEAKER,
     CONF_STREAM_MODE,
     CONF_TRIGGERS,
     CONF_UNKNOWN_DISTANCE,
@@ -165,6 +166,7 @@ class Engine:
         self.min_face_px = float(o[CONF_MIN_FACE_PX])
         self.min_face_score = float(o[CONF_MIN_FACE_SCORE])
         self.door = backend.door if o[CONF_DOOR_UPLOAD] else None
+        self.speaker = bool(o[CONF_SPEAKER])
         self.enabled = True
         self.visit: Visit | None = None
         self.last_image: bytes | None = None
@@ -540,6 +542,7 @@ class Engine:
         st = self.source.stats
         return {
             "mode": self.mode,
+            "speaker": self.speaker,
             "rules": asdict(self.rules),
             "stream": {
                 "connected": st.connected,

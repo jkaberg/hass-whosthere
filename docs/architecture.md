@@ -19,6 +19,7 @@ TriggerWatcher -> Capture -> Recognizer -> decision.Session -> events, entities
 | `gallery.py`, `decision.py`, `stream.py`, `models.py`, `imaging.py` | matching, decisions, decoding, shared types, crops | no |
 | `backend.py` | builds the entry's `Recognizer` by backend type, re-reads the library every 5 min | yes |
 | `engine.py` | one per camera: the staged visit and who is in view | yes |
+| `talk.py`, `media_player.py` | optional speaker: plays media on the camera's two-way audio through go2rtc | yes |
 
 ## When to look: triggers
 
@@ -104,9 +105,9 @@ is still only read from the database. Details: [door-album.md](door-album.md).
 
 The config entry is the backend: Immich machine learning, the database, and
 the Immich user whose people count. Cameras are subentries with their
-triggers, motion sensors, response (stream mode) and tuning; the decision
-rules default from the backend's model (`IMMICH_RULES`), and only values that
-differ from the defaults are stored.
+triggers, motion sensors, response (stream mode), the optional speaker and
+tuning; the decision rules default from the backend's model (`IMMICH_RULES`),
+and only values that differ from the defaults are stored.
 
 ## Not abstracted, on purpose
 

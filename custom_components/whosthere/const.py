@@ -54,6 +54,7 @@ CONF_MIN_FACE_PX = "min_face_px"
 CONF_MIN_FACE_SCORE = "min_face_score"
 CONF_UNKNOWN_DISTANCE = "unknown_distance"
 CONF_DOOR_UPLOAD = "door_upload"  # send this camera's unnamed faces to the door album
+CONF_SPEAKER = "speaker"  # media player on the camera's speaker (two-way audio)
 
 STREAM_ALWAYS = "always"
 STREAM_MOTION = "motion"
@@ -75,6 +76,7 @@ DEFAULTS = {
     CONF_MIN_FACE_PX: 48,
     CONF_MIN_FACE_SCORE: 0.7,
     CONF_DOOR_UPLOAD: True,
+    CONF_SPEAKER: False,
 }
 
 # face library
