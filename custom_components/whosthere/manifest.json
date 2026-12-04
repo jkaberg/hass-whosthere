@@ -1,7 +1,7 @@
 {
   "domain": "whosthere",
   "name": "Who's There",
-  "after_dependencies": ["go2rtc", "http", "media_source", "stream"],
+  "after_dependencies": ["ffmpeg", "go2rtc", "http", "media_source", "stream"],
   "codeowners": ["@jkaberg"],
   "config_flow": true,
   "dependencies": ["camera"],
