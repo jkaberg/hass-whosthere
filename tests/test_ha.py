@@ -660,7 +660,7 @@ async def test_diagnostics_redact_secrets_and_cover_each_camera(hass: HomeAssist
     entry = entry_with_camera()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     d = await async_get_config_entry_diagnostics(hass, entry)
     secrets = {k: v for k, v in d["entry"].items() if "password" in k or "key" in k}
     assert secrets and set(secrets.values()) == {"**REDACTED**"}
