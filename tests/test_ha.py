@@ -7,13 +7,14 @@ from unittest.mock import AsyncMock, patch
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigSubentryData
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 import numpy as np
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.whosthere import config_flow
 from custom_components.whosthere.const import (
     BACKEND_IMMICH,
     CONF_ALBUM,
@@ -65,9 +66,24 @@ CAMERA = {
 ANNA = np.ones(512, np.float32)
 
 
+def form(data: dict, section: str, keys: tuple[str, ...]) -> dict:
+    """Flat entry data as the form submits it, with `keys` inside a section."""
+    return {**{k: v for k, v in data.items() if k not in keys}, section: {k: data[k] for k in keys if k in data}}
+
+
+SERVER_FORM = form(SERVER, "connection", (CONF_DB_PORT, CONF_DB_USER, CONF_DB_NAME))
+
+
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
     yield
+
+
+@pytest.fixture(autouse=True)
+def no_discovery():
+    """Tests have no network: the connection form keeps its plain defaults."""
+    with patch("custom_components.whosthere.config_flow.discover", AsyncMock(return_value={})):
+        yield
 
 
 class FakeCapture:
@@ -138,9 +154,9 @@ async def test_flow_creates_entry_for_the_only_user(hass: HomeAssistant) -> None
     ):
         r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
         assert r["type"] is FlowResultType.FORM and r["step_id"] == "user"
-        r = await hass.config_entries.flow.async_configure(r["flow_id"], SERVER)
-        assert r["type"] is FlowResultType.FORM and r["step_id"] == "door"
-        r = await hass.config_entries.flow.async_configure(r["flow_id"], {CONF_DOOR: False})
+        r = await hass.config_entries.flow.async_configure(r["flow_id"], SERVER_FORM)
+        assert r["type"] is FlowResultType.MENU and r["step_id"] == "door"
+        r = await hass.config_entries.flow.async_configure(r["flow_id"], {"next_step_id": "door_off"})
     assert r["type"] is FlowResultType.CREATE_ENTRY and r["title"] == "Immich (Joel)"
     assert r["data"] == {CONF_BACKEND: BACKEND_IMMICH, **SERVER, CONF_OWNER: "u1", CONF_DOOR: False}
     assert r["result"].unique_id == "database:5432/immich/u1"
@@ -155,10 +171,10 @@ async def test_flow_asks_whose_people_when_several(hass: HomeAssistant) -> None:
         patch("custom_components.whosthere.async_setup_entry", AsyncMock(return_value=True)),
     ):
         r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
-        r = await hass.config_entries.flow.async_configure(r["flow_id"], SERVER)
+        r = await hass.config_entries.flow.async_configure(r["flow_id"], SERVER_FORM)
         assert r["step_id"] == "owner"
         r = await hass.config_entries.flow.async_configure(r["flow_id"], {CONF_OWNER: "u2"})
-        r = await hass.config_entries.flow.async_configure(r["flow_id"], {CONF_DOOR: False})
+        r = await hass.config_entries.flow.async_configure(r["flow_id"], {"next_step_id": "door_off"})
     assert r["title"] == "Immich (Kim)" and r["data"][CONF_OWNER] == "u2"
 
 
@@ -173,6 +189,7 @@ DOOR = {
     CONF_PER_HOUR: 20,
     CONF_DOOR_FACES: 10,
 }
+DOOR_OPTIONS = (CONF_ARCHIVE, CONF_DOOR_KINDS, CONF_DOOR_IMAGE, CONF_KEEP_DAYS, CONF_PER_HOUR, CONF_DOOR_FACES)
 
 
 @pytest.mark.parametrize(
@@ -197,10 +214,10 @@ async def test_flow_door_album_is_an_optional_step(hass: HomeAssistant, version,
         patch("custom_components.whosthere.async_setup_entry", AsyncMock(return_value=True)),
     ):
         r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
-        r = await hass.config_entries.flow.async_configure(r["flow_id"], SERVER)
-        r = await hass.config_entries.flow.async_configure(r["flow_id"], {CONF_DOOR: True})
+        r = await hass.config_entries.flow.async_configure(r["flow_id"], SERVER_FORM)
+        r = await hass.config_entries.flow.async_configure(r["flow_id"], {"next_step_id": "door_settings"})
         assert r["step_id"] == "door_settings"
-        r = await hass.config_entries.flow.async_configure(r["flow_id"], DOOR)
+        r = await hass.config_entries.flow.async_configure(r["flow_id"], form(DOOR, "options", DOOR_OPTIONS))
     if error:
         assert r["type"] is FlowResultType.FORM and r["errors"] == error
     else:
@@ -220,14 +237,55 @@ async def test_reconfigure_turns_the_door_album_on(hass: HomeAssistant) -> None:
         patch("custom_components.whosthere.async_setup_entry", AsyncMock(return_value=True)),
     ):
         r = await entry.start_reconfigure_flow(hass)
-        r = await hass.config_entries.flow.async_configure(r["flow_id"], SERVER)
+        r = await hass.config_entries.flow.async_configure(r["flow_id"], SERVER_FORM)
         assert r["step_id"] == "door"
-        r = await hass.config_entries.flow.async_configure(r["flow_id"], {CONF_DOOR: True})
-        r = await hass.config_entries.flow.async_configure(r["flow_id"], {**DOOR, CONF_KEEP_DAYS: 0})
+        r = await hass.config_entries.flow.async_configure(r["flow_id"], {"next_step_id": "door_settings"})
+        r = await hass.config_entries.flow.async_configure(
+            r["flow_id"], form({**DOOR, CONF_KEEP_DAYS: 0}, "options", DOOR_OPTIONS)
+        )
         await hass.async_block_till_done()  # the reload runs inside the mocks
     assert r["type"] is FlowResultType.ABORT and r["reason"] == "reconfigure_successful"
     assert entry.data[CONF_DOOR] is True and entry.data[CONF_KEEP_DAYS] == 0
     assert entry.data[CONF_OWNER] == "u1"
+
+
+async def test_flow_prefills_what_answers(hass: HomeAssistant) -> None:
+    found = {CONF_ML_URL: "http://immich_machine_learning:3003", CONF_DB_HOST: "immich_postgres"}
+    with patch("custom_components.whosthere.config_flow.discover", AsyncMock(return_value=found)):
+        r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    defaults = {str(k): k.default() for k in r["data_schema"].schema if callable(k.default)}
+    assert defaults[CONF_ML_URL] == found[CONF_ML_URL] and defaults[CONF_DB_HOST] == found[CONF_DB_HOST]
+
+
+REAL_DISCOVER = config_flow.discover  # bound before the autouse stub
+
+
+async def test_discover_prefers_the_first_that_answers(hass: HomeAssistant) -> None:
+    async def ping(self):
+        return self._url != "http://immich-machine-learning:3003"
+
+    async def port_open(host, port):
+        return host == "localhost"
+
+    with patch(f"{ML}.ping", ping), patch.object(config_flow, "_port_open", port_open):
+        found = await REAL_DISCOVER(hass)
+    assert found == {
+        CONF_ML_URL: "http://immich_machine_learning:3003",
+        CONF_DB_HOST: "localhost",
+    }
+
+
+@pytest.mark.parametrize(
+    ("ml", "api"),
+    [
+        ("http://immich-machine-learning:3003", "http://immich-server:2283"),
+        ("http://immich_machine_learning:3003", "http://immich_server:2283"),
+        ("http://192.168.1.5:3003/", "http://192.168.1.5:2283"),
+        ("not a url", "http://immich-server:2283"),
+    ],
+)
+def test_api_url_is_guessed_from_machine_learning(ml, api) -> None:
+    assert config_flow.guess_api_url(ml) == api
 
 
 @pytest.mark.parametrize(
@@ -243,7 +301,7 @@ async def test_flow_errors(hass: HomeAssistant, ping, users, error) -> None:
     users_mock = AsyncMock(side_effect=users) if isinstance(users, Exception) else AsyncMock(return_value=users)
     with patch(f"{ML}.ping", AsyncMock(return_value=ping)), patch(f"{DB}.users", users_mock):
         r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
-        r = await hass.config_entries.flow.async_configure(r["flow_id"], SERVER)
+        r = await hass.config_entries.flow.async_configure(r["flow_id"], SERVER_FORM)
     assert r["type"] is FlowResultType.FORM and r["errors"] == error
 
 
@@ -366,12 +424,15 @@ async def test_adding_a_camera_reloads_with_a_new_engine(hass: HomeAssistant, li
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
+    hass.states.async_set("camera.door", "idle")
+    hass.states.async_set("camera.garden", "idle")
     r = await hass.config_entries.subentries.async_init(
         (entry.entry_id, "camera"), context={"source": config_entries.SOURCE_USER}
     )
     assert r["type"] is FlowResultType.FORM
-    r = await hass.config_entries.subentries.async_configure(r["flow_id"], {CONF_CAMERA: "camera.door"})
-    assert r["errors"] == {CONF_CAMERA: "camera_taken"}
+    assert next(k for k in r["data_schema"].schema if str(k) == CONF_CAMERA).default() == "camera.garden"
+    with pytest.raises(InvalidData):  # already set up, so not offered
+        await hass.config_entries.subentries.async_configure(r["flow_id"], {CONF_CAMERA: "camera.door"})
     r = await hass.config_entries.subentries.async_configure(r["flow_id"], {CONF_CAMERA: "camera.garden"})
     assert r["step_id"] == "triggers"
     rest = {k: v for k, v in CAMERA.items() if k != CONF_CAMERA}

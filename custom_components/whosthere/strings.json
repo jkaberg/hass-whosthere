@@ -3,19 +3,30 @@
     "step": {
       "user": {
         "title": "Immich",
-        "description": "Who's There reads the named people's faces straight from Immich's database (read-only) and recognises with Immich machine learning. Nothing is copied by hand, and nothing is written to Immich unless you turn on the door album.",
+        "description": "Who's There reads the named people's faces straight from Immich's database (read-only) and recognises with Immich machine learning. The addresses below were filled in from what answered on your network; usually only the database password is left. It is DB_PASSWORD in Immich's .env file.\n\nNothing is written to Immich unless you turn on the door album on the next step.",
         "data": {
           "ml_url": "Immich machine-learning URL",
           "db_host": "Database host",
-          "db_port": "Database port",
-          "db_user": "Database user",
-          "db_password": "Database password",
-          "db_name": "Database name"
+          "db_password": "Database password"
         },
         "data_description": {
           "ml_url": "Used for every frame. Usually http://immich-machine-learning:3003.",
           "db_host": "Immich's Postgres. In Immich's Docker Compose the service is called 'database'; Home Assistant must be on the same network or the port must be reachable.",
-          "db_user": "Read access is enough: SELECT on person, person_group, asset_face, face_search, asset, \"user\", system_metadata, asset_face_audit and person_audit."
+          "db_password": "DB_PASSWORD in Immich's .env file."
+        },
+        "sections": {
+          "connection": {
+            "name": "Database login",
+            "description": "Immich's Docker Compose defaults. Change them only if you set up a read-only user or renamed the database.",
+            "data": {
+              "db_port": "Database port",
+              "db_user": "Database user",
+              "db_name": "Database name"
+            },
+            "data_description": {
+              "db_user": "Read access is enough: SELECT on person, person_group, asset_face, face_search, asset, \"user\", system_metadata, asset_face_audit and person_audit."
+            }
+          }
         }
       },
       "owner": {
@@ -30,45 +41,67 @@
         "data": {
           "ml_url": "Immich machine-learning URL",
           "db_host": "Database host",
-          "db_port": "Database port",
-          "db_user": "Database user",
-          "db_password": "Database password",
-          "db_name": "Database name"
+          "db_password": "Database password"
         },
         "data_description": {
           "ml_url": "Used for every frame. Usually http://immich-machine-learning:3003.",
           "db_host": "Immich's Postgres. In Immich's Docker Compose the service is called 'database'; Home Assistant must be on the same network or the port must be reachable.",
-          "db_user": "Read access is enough: SELECT on person, person_group, asset_face, face_search, asset, \"user\", system_metadata, asset_face_audit and person_audit."
+          "db_password": "DB_PASSWORD in Immich's .env file."
+        },
+        "sections": {
+          "connection": {
+            "name": "Database login",
+            "description": "Immich's Docker Compose defaults. Change them only if you set up a read-only user or renamed the database.",
+            "data": {
+              "db_port": "Database port",
+              "db_user": "Database user",
+              "db_name": "Database name"
+            },
+            "data_description": {
+              "db_user": "Read access is enough: SELECT on person, person_group, asset_face, face_search, asset, \"user\", system_metadata, asset_face_audit and person_audit."
+            }
+          }
         }
       },
       "door": {
         "title": "Learn from the door",
-        "description": "Optional. Faces the camera sees but cannot name can be uploaded to an Immich album. Name them there, and the face library learns the door's own light, lens and angles. This stores visitors' faces in Immich, strangers included, until they expire.",
-        "data": {
-          "door_album": "Collect unnamed faces in an Immich album"
+        "description": "Optional. Faces the camera sees but cannot name can be uploaded to an Immich album. Name them there, and the face library learns the door's own light, lens and angles. This stores visitors' faces in Immich, strangers included, until they expire. You can change this later under Reconfigure.",
+        "menu_options": {
+          "door_settings": "Set up the door album",
+          "door_off": "No door album"
         }
       },
       "door_settings": {
         "title": "Door album",
-        "description": "Needs an Immich API key of the same Immich user, with the permissions asset.upload, asset.delete, album.read, album.create, albumAsset.create and user.read.",
+        "description": "Needs an Immich API key of the same Immich user (Account settings → API keys), with the permissions asset.upload, asset.delete, album.read, album.create, albumAsset.create and user.read. The album is created if it does not exist.",
         "data": {
           "api_url": "Immich server URL",
           "api_key": "API key",
-          "album": "Album name",
-          "archive": "Keep out of the timeline (archive)",
-          "door_kinds": "Which faces",
-          "door_image": "What to upload",
-          "keep_days": "Delete unnamed photos after (days)",
-          "per_hour": "Uploads per camera per hour",
-          "door_faces": "Door faces per person in the library"
+          "album": "Album name"
         },
         "data_description": {
-          "api_url": "The Immich server itself (port 2283), not machine learning.",
-          "archive": "On: the photos stay out of the timeline, memories and the map, and faces of people not yet in Immich never form a new person on their own; name them on the photo. Off: the photos join the timeline.",
-          "door_kinds": "Unknown faces include family at night, when they look less like their photos.",
-          "door_image": "The face with its surroundings keeps the face sharp in Immich and leaves out the street.",
-          "keep_days": "Photos where no face has a name, and that are not favourites, go to Immich's trash. 0 keeps them.",
-          "door_faces": "On top of the 40 newest photos per person. A door face only helps name someone when their ordinary photos agree too."
+          "api_url": "The Immich server itself (port 2283), not machine learning."
+        },
+        "sections": {
+          "options": {
+            "name": "Album options",
+            "description": "The defaults suit most homes.",
+            "data": {
+              "archive": "Keep out of the timeline (archive)",
+              "door_kinds": "Which faces",
+              "door_image": "What to upload",
+              "keep_days": "Delete unnamed photos after (days)",
+              "per_hour": "Uploads per camera per hour",
+              "door_faces": "Door faces per person in the library"
+            },
+            "data_description": {
+              "archive": "On: the photos stay out of the timeline, memories and the map, and faces of people not yet in Immich never form a new person on their own; name them on the photo. Off: the photos join the timeline.",
+              "door_kinds": "Unknown faces include family at night, when they look less like their photos.",
+              "door_image": "The whole frame lets Immich find the face reliably (66 of 66 door faces in tests, against 29 for the crop). The crop leaves out the street, but Immich often finds no face in it to name.",
+              "keep_days": "Photos where no face has a name, and that are not favourites, go to Immich's trash. 0 keeps them.",
+              "door_faces": "On top of the 40 newest photos per person. A door face only helps name someone when their ordinary photos agree too."
+            }
+          }
         }
       }
     },
@@ -105,7 +138,8 @@
           },
           "data_description": {
             "camera": "Use the full-resolution stream (Reolink: the 'Clear' camera; UniFi Protect: 'High')."
-          }
+          },
+          "description": "Cameras already set up are not listed. The suggestion is the camera with a doorbell or person sensor, on its main stream."
         },
         "reconfigure": {
           "title": "Camera",
@@ -114,23 +148,33 @@
             "triggers": "Triggers",
             "warmup": "Motion sensors",
             "stream_mode": "Response",
-            "max_distance": "Max face distance",
-            "min_margin": "Min margin to the next person",
-            "min_frames": "Frames before a name",
-            "session_timeout": "Visit timeout (s)",
-            "fps": "Frames per second while recognising",
-            "min_face_px": "Min face size (px)",
-            "min_face_score": "Min face detection score",
-            "unknown_distance": "Unknown beyond",
             "door_upload": "Send unnamed faces to the door album"
           },
           "data_description": {
             "camera": "Use the full-resolution stream (Reolink: the 'Clear' camera; UniFi Protect: 'High').",
-            "triggers": "Binary sensors (person, visitor) or event entities (doorbell ring).",
-            "max_distance": "Distance of the face's averaged frames to the person in Immich. Lower is stricter.",
-            "min_margin": "How much closer the best person must be than the next one.",
-            "min_frames": "A face's frames are averaged; a name is published once this many frames are in the average and it passes the distance and margin.",
-            "unknown_distance": "A face whose closest person is further than this shows as Unknown. Between max distance and this, the face is left undecided rather than called Unknown."
+            "triggers": "Binary sensors (person, visitor) or event entities (doorbell ring)."
+          },
+          "sections": {
+            "tuning": {
+              "name": "Recognition tuning",
+              "description": "Calibrated defaults for Immich's face model. Stricter values give fewer wrong names and more Unknowns.",
+              "data": {
+                "max_distance": "Max face distance",
+                "min_margin": "Min margin to the next person",
+                "min_frames": "Frames before a name",
+                "session_timeout": "Visit timeout (s)",
+                "fps": "Frames per second while recognising",
+                "min_face_px": "Min face size (px)",
+                "min_face_score": "Min face detection score",
+                "unknown_distance": "Unknown beyond"
+              },
+              "data_description": {
+                "max_distance": "Distance of the face's averaged frames to the person in Immich. Lower is stricter.",
+                "min_margin": "How much closer the best person must be than the next one.",
+                "min_frames": "A face's frames are averaged; a name is published once this many frames are in the average and it passes the distance and margin.",
+                "unknown_distance": "A face whose closest person is further than this shows as Unknown. Between max distance and this, the face is left undecided rather than called Unknown."
+              }
+            }
           }
         },
         "triggers": {
@@ -152,7 +196,8 @@
         "camera_taken": "This camera is already set up."
       },
       "abort": {
-        "reconfigure_successful": "Saved."
+        "reconfigure_successful": "Saved.",
+        "no_cameras": "No camera left to add: every camera in Home Assistant is already set up, or none is loaded yet."
       }
     }
   },
@@ -172,8 +217,8 @@
     },
     "door_image": {
       "options": {
-        "crop": "The face with its surroundings",
-        "frame": "The whole frame"
+        "frame": "The whole frame (recommended)",
+        "crop": "The face with its surroundings"
       }
     }
   },

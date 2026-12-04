@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable
 from typing import Any
 
 from homeassistant.config_entries import (
@@ -13,10 +15,12 @@ from homeassistant.config_entries import (
     SubentryFlowResult,
 )
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import voluptuous as vol
+from yarl import URL
 
 from .backend import IMMICH_RULES
 from .const import (
@@ -71,6 +75,19 @@ SERVER_DEFAULTS = {
     CONF_DB_USER: "postgres",
     CONF_DB_NAME: "immich",
 }
+# Where Immich usually answers: its Compose service names, its container names
+# (when Home Assistant joins Immich's network by container), then this host.
+ML_CANDIDATES = (
+    "http://immich-machine-learning:3003",
+    "http://immich_machine_learning:3003",
+    "http://localhost:3003",
+)
+DB_CANDIDATES = ("database", "immich_postgres", "localhost")
+DISCOVERY_TIMEOUT = 2.0
+
+SECTION_CONNECTION = "connection"  # db port, user and name: rarely changed
+SECTION_OPTIONS = "options"  # door album behaviour
+SECTION_TUNING = "tuning"  # recognition thresholds of a camera
 
 
 def _db(data: dict, owner: str | None = None) -> ImmichDB:
@@ -87,24 +104,93 @@ def _error(e: ImmichError) -> str:
     return "cannot_connect"
 
 
+def _flat(user_input: dict) -> dict:
+    """Form input with its sections folded into one level."""
+    out: dict = {}
+    for k, v in user_input.items():
+        if k in (SECTION_CONNECTION, SECTION_OPTIONS, SECTION_TUNING) and isinstance(v, dict):
+            out |= v
+        else:
+            out[k] = v
+    return out
+
+
+async def _first(checks: list[Awaitable[bool]], values: tuple[str, ...]) -> str | None:
+    """The first value, in order of preference, whose check passed."""
+    results = await asyncio.gather(*checks, return_exceptions=True)
+    return next((v for v, ok in zip(values, results, strict=True) if ok is True), None)
+
+
+async def _port_open(host: str, port: int) -> bool:
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), DISCOVERY_TIMEOUT)
+    except (OSError, TimeoutError):
+        return False
+    writer.close()
+    return True
+
+
+async def discover(hass) -> dict:
+    """Prefill the connection form with the Immich addresses that answer.
+    Best effort: anything that does not answer in time keeps the plain default."""
+    session = async_get_clientsession(hass)
+    ml, db = await asyncio.gather(
+        _first([ImmichML(session, u).ping() for u in ML_CANDIDATES], ML_CANDIDATES),
+        _first([_port_open(h, SERVER_DEFAULTS[CONF_DB_PORT]) for h in DB_CANDIDATES], DB_CANDIDATES),
+    )
+    found = {CONF_ML_URL: ml, CONF_DB_HOST: db}
+    return {k: v for k, v in found.items() if v}
+
+
+def guess_api_url(ml_url: str) -> str:
+    """The Immich server sits next to its machine learning: same host, or the
+    sibling Compose service, on port 2283."""
+    try:
+        url = URL(ml_url)
+    except ValueError:
+        return DOOR_DEFAULTS[CONF_API_URL]
+    if not url.host:
+        return DOOR_DEFAULTS[CONF_API_URL]
+    host = url.host.replace("machine-learning", "server").replace("machine_learning", "server")
+    return str(URL.build(scheme=url.scheme or "http", host=host, port=2283))
+
+
 def _server_schema(d: dict) -> vol.Schema:
-    return vol.Schema(
+    password = selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))
+    connection = vol.Schema(
         {
-            vol.Required(CONF_ML_URL, default=d.get(CONF_ML_URL)): str,
-            vol.Required(CONF_DB_HOST, default=d.get(CONF_DB_HOST)): str,
             vol.Required(CONF_DB_PORT, default=d.get(CONF_DB_PORT)): selector.NumberSelector(
                 selector.NumberSelectorConfig(min=1, max=65535, mode=selector.NumberSelectorMode.BOX)
             ),
             vol.Required(CONF_DB_USER, default=d.get(CONF_DB_USER)): str,
-            vol.Required(CONF_DB_PASSWORD, default=d.get(CONF_DB_PASSWORD, "")): selector.TextSelector(
-                selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-            ),
             vol.Required(CONF_DB_NAME, default=d.get(CONF_DB_NAME)): str,
+        }
+    )
+    return vol.Schema(
+        {
+            vol.Required(CONF_ML_URL, default=d.get(CONF_ML_URL)): str,
+            vol.Required(CONF_DB_HOST, default=d.get(CONF_DB_HOST)): str,
+            vol.Required(CONF_DB_PASSWORD, default=d.get(CONF_DB_PASSWORD, "")): password,
+            vol.Required(SECTION_CONNECTION): section(connection, {"collapsed": True}),
         }
     )
 
 
 def _door_schema(d: dict) -> vol.Schema:
+    options = vol.Schema(
+        {
+            vol.Required(CONF_ARCHIVE, default=d[CONF_ARCHIVE]): bool,
+            vol.Required(CONF_DOOR_KINDS, default=d[CONF_DOOR_KINDS]): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=[KINDS_ALL, KINDS_UNDECIDED], translation_key="door_kinds")
+            ),
+            vol.Required(CONF_DOOR_IMAGE, default=d[CONF_DOOR_IMAGE]): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=[IMAGE_FRAME, IMAGE_CROP], translation_key="door_image")
+            ),
+            vol.Required(CONF_KEEP_DAYS, default=d[CONF_KEEP_DAYS]): _num(0, 365, 1),
+            vol.Required(CONF_PER_HOUR, default=d[CONF_PER_HOUR]): _num(1, 120, 1),
+            vol.Required(CONF_DOOR_FACES, default=d[CONF_DOOR_FACES]): _num(0, 40, 1),
+        }
+    )
     return vol.Schema(
         {
             vol.Required(CONF_API_URL, default=d[CONF_API_URL]): str,
@@ -112,16 +198,7 @@ def _door_schema(d: dict) -> vol.Schema:
                 selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
             ),
             vol.Required(CONF_ALBUM, default=d[CONF_ALBUM]): str,
-            vol.Required(CONF_ARCHIVE, default=d[CONF_ARCHIVE]): bool,
-            vol.Required(CONF_DOOR_KINDS, default=d[CONF_DOOR_KINDS]): selector.SelectSelector(
-                selector.SelectSelectorConfig(options=[KINDS_ALL, KINDS_UNDECIDED], translation_key="door_kinds")
-            ),
-            vol.Required(CONF_DOOR_IMAGE, default=d[CONF_DOOR_IMAGE]): selector.SelectSelector(
-                selector.SelectSelectorConfig(options=[IMAGE_CROP, IMAGE_FRAME], translation_key="door_image")
-            ),
-            vol.Required(CONF_KEEP_DAYS, default=d[CONF_KEEP_DAYS]): _num(0, 365, 1),
-            vol.Required(CONF_PER_HOUR, default=d[CONF_PER_HOUR]): _num(1, 120, 1),
-            vol.Required(CONF_DOOR_FACES, default=d[CONF_DOOR_FACES]): _num(0, 40, 1),
+            vol.Required(SECTION_OPTIONS): section(options, {"collapsed": True}),
         }
     )
 
@@ -150,14 +227,19 @@ class WhosThereConfigFlow(ConfigFlow, domain=DOMAIN):
         return {} if self._users else {"base": "no_people"}
 
     async def async_step_user(self, user_input: dict | None = None) -> ConfigFlowResult:
+        """Where Immich runs. Its usual addresses are tried first, so mostly only
+        the database password is left to fill in."""
         errors: dict[str, str] = {}
         if user_input is not None:
+            user_input = {**SERVER_DEFAULTS, **_flat(user_input)}
             user_input[CONF_DB_PORT] = int(user_input[CONF_DB_PORT])
             errors = await self._check_server(user_input)
             if not errors:
                 self._server = {CONF_BACKEND: BACKEND_IMMICH, **user_input}
                 return await self.async_step_owner()
-        d = {**SERVER_DEFAULTS, **(user_input or {})}
+            d = user_input
+        else:
+            d = {**SERVER_DEFAULTS, **await discover(self.hass)}
         return self.async_show_form(step_id="user", data_schema=_server_schema(d), errors=errors)
 
     async def async_step_owner(self, user_input: dict | None = None) -> ConfigFlowResult:
@@ -197,6 +279,7 @@ class WhosThereConfigFlow(ConfigFlow, domain=DOMAIN):
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
+            user_input = {**SERVER_DEFAULTS, **_flat(user_input)}
             user_input[CONF_DB_PORT] = int(user_input[CONF_DB_PORT])
             errors = await self._check_server(user_input)
             if not errors and not any(u.id == entry.data[CONF_OWNER] for u in self._users):
@@ -209,18 +292,17 @@ class WhosThereConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_door(self, user_input: dict | None = None) -> ConfigFlowResult:
         """Optional: collect the faces the camera could not name in an Immich album."""
-        if user_input is not None:
-            if user_input[CONF_DOOR]:
-                return await self.async_step_door_settings()
-            return self._finish({**self._data, CONF_DOOR: False})
-        return self.async_show_form(
-            step_id="door",
-            data_schema=vol.Schema({vol.Required(CONF_DOOR, default=bool(self._data.get(CONF_DOOR))): bool}),
-        )
+        return self.async_show_menu(step_id="door", menu_options=["door_settings", "door_off"])
+
+    async def async_step_door_off(self, user_input: dict | None = None) -> ConfigFlowResult:
+        return self._finish({**self._data, CONF_DOOR: False})
 
     async def async_step_door_settings(self, user_input: dict | None = None) -> ConfigFlowResult:
+        """Only the server, key and album up front; how the album behaves is
+        folded away with defaults that suit most homes."""
         errors: dict[str, str] = {}
         if user_input is not None:
+            user_input = {**DOOR_DEFAULTS, **_flat(user_input)}
             for k in (CONF_KEEP_DAYS, CONF_PER_HOUR, CONF_DOOR_FACES):
                 user_input[k] = int(user_input[k])
             user_input[CONF_ALBUM] = user_input[CONF_ALBUM].strip()
@@ -228,6 +310,8 @@ class WhosThereConfigFlow(ConfigFlow, domain=DOMAIN):
             if not errors:
                 return self._finish({**self._data, **user_input, CONF_DOOR: True})
         d = {**DOOR_DEFAULTS, **self._data, **(user_input or {})}
+        if CONF_API_URL not in self._data and user_input is None:
+            d[CONF_API_URL] = guess_api_url(self._data[CONF_ML_URL])
         return self.async_show_form(step_id="door_settings", data_schema=_door_schema(d), errors=errors)
 
     async def _check_api(self, d: dict) -> dict[str, str]:
@@ -299,17 +383,37 @@ def _camera_schema(d: dict, tuning: bool, door: bool = False) -> vol.Schema:
     if door:
         schema[vol.Required(CONF_DOOR_UPLOAD, default=d[CONF_DOOR_UPLOAD])] = bool
     if tuning:
-        schema |= {
-            vol.Required(CONF_MAX_DISTANCE, default=d[CONF_MAX_DISTANCE]): _num(0.2, 0.8, 0.01),
-            vol.Required(CONF_MIN_MARGIN, default=d[CONF_MIN_MARGIN]): _num(0.0, 0.3, 0.01),
-            vol.Required(CONF_UNKNOWN_DISTANCE, default=d[CONF_UNKNOWN_DISTANCE]): _num(0.4, 1.0, 0.01),
-            vol.Required(CONF_MIN_FRAMES, default=d[CONF_MIN_FRAMES]): _num(1, 10, 1),
-            vol.Required(CONF_SESSION_TIMEOUT, default=d[CONF_SESSION_TIMEOUT]): _num(3, 30, 1),
-            vol.Required(CONF_FPS, default=d[CONF_FPS]): _num(1, 10, 0.5),
-            vol.Required(CONF_MIN_FACE_PX, default=d[CONF_MIN_FACE_PX]): _num(16, 300, 1),
-            vol.Required(CONF_MIN_FACE_SCORE, default=d[CONF_MIN_FACE_SCORE]): _num(0.3, 0.99, 0.01),
-        }
+        schema[vol.Required(SECTION_TUNING)] = section(vol.Schema(_tuning_schema(d)), {"collapsed": True})
     return vol.Schema(schema)
+
+
+def _tuning_schema(d: dict) -> dict:
+    return {
+        vol.Required(CONF_MAX_DISTANCE, default=d[CONF_MAX_DISTANCE]): _num(0.2, 0.8, 0.01),
+        vol.Required(CONF_MIN_MARGIN, default=d[CONF_MIN_MARGIN]): _num(0.0, 0.3, 0.01),
+        vol.Required(CONF_UNKNOWN_DISTANCE, default=d[CONF_UNKNOWN_DISTANCE]): _num(0.4, 1.0, 0.01),
+        vol.Required(CONF_MIN_FRAMES, default=d[CONF_MIN_FRAMES]): _num(1, 10, 1),
+        vol.Required(CONF_SESSION_TIMEOUT, default=d[CONF_SESSION_TIMEOUT]): _num(3, 30, 1),
+        vol.Required(CONF_FPS, default=d[CONF_FPS]): _num(1, 10, 0.5),
+        vol.Required(CONF_MIN_FACE_PX, default=d[CONF_MIN_FACE_PX]): _num(16, 300, 1),
+        vol.Required(CONF_MIN_FACE_SCORE, default=d[CONF_MIN_FACE_SCORE]): _num(0.3, 0.99, 0.01),
+    }
+
+
+# Second streams of the same camera: low resolution, too small for faces.
+_SUB_STREAM = ("fluent", "sub", "low", "snapshot", "ext")
+
+
+def suggest_camera(hass, cameras: list[str]) -> str | None:
+    """The camera most likely meant: one on a device with a doorbell or person
+    sensor, on its main stream rather than a low-resolution second one."""
+
+    def score(camera: str) -> tuple[int, int, str]:
+        triggers, _ = suggest_triggers(hass, camera)
+        sub = any(k in camera.rsplit(".", 1)[-1].split("_") for k in _SUB_STREAM)
+        return (-bool(triggers), sub, camera)
+
+    return min(cameras, key=score, default=None)
 
 
 class CameraFlow(ConfigSubentryFlow):
@@ -339,18 +443,23 @@ class CameraFlow(ConfigSubentryFlow):
         return state.name if state else camera
 
     async def async_step_user(self, user_input: dict | None = None) -> SubentryFlowResult:
-        """Pick the camera; its device's sensors are suggested on the next step."""
-        errors: dict[str, str] = {}
+        """Pick the camera; its device's sensors are suggested on the next step.
+        Cameras already set up are left out of the picker."""
         if user_input is not None:
-            if self._taken(user_input[CONF_CAMERA]):
-                errors[CONF_CAMERA] = "camera_taken"
-            else:
-                self._camera = user_input[CONF_CAMERA]
-                return await self.async_step_triggers()
+            self._camera = user_input[CONF_CAMERA]
+            return await self.async_step_triggers()
+        taken = [c for s in self._get_entry().subentries.values() if (c := s.data.get(CONF_CAMERA))]
+        free = [c for c in self.hass.states.async_entity_ids("camera") if c not in taken]
+        if not free:
+            return self.async_abort(reason="no_cameras")
         schema = vol.Schema(
-            {vol.Required(CONF_CAMERA): selector.EntitySelector(selector.EntitySelectorConfig(domain="camera"))}
+            {
+                vol.Required(CONF_CAMERA, default=suggest_camera(self.hass, free)): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="camera", exclude_entities=taken)
+                )
+            }
         )
-        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+        return self.async_show_form(step_id="user", data_schema=schema)
 
     async def async_step_triggers(self, user_input: dict | None = None) -> SubentryFlowResult:
         camera = self._camera
@@ -370,6 +479,7 @@ class CameraFlow(ConfigSubentryFlow):
         sub = self._get_reconfigure_subentry()
         errors: dict[str, str] = {}
         if user_input is not None:
+            user_input = _flat(user_input)
             for k in (CONF_MIN_FRAMES, CONF_MIN_FACE_PX):
                 user_input[k] = int(user_input[k])
             if self._taken(user_input[CONF_CAMERA], sub.subentry_id):
