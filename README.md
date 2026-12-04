@@ -34,6 +34,9 @@ Nothing to enroll: name someone in Immich and the camera knows them within five 
 - Optional: Immich machine learning on a GPU. On an Intel iGPU the `release-openvino` image halves the time per frame (157 to 91 ms on a UHD 630); set the camera's frames per second to 10 then.
 - A camera with a stream (RTSP), and something that turns on when a person is there: a person sensor or a doorbell event. Reolink has `Person` and `Visitor`, UniFi Protect has `Person detected` and the doorbell event.
 
+> [!NOTE]
+> Database access is needed because Immich's API has no way to match a face against the library, so the integration reads Immich's tables directly. That ties it to Immich's internal schema, which can change between releases. [immich-app/immich#33849](https://github.com/immich-app/immich/pull/33849) adds a face search endpoint. Once that is in an Immich release, the database access goes away and an API key is enough.
+
 ## Installation
 
 ### HACS
