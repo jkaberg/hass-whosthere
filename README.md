@@ -6,23 +6,22 @@
 [![Immich 3.x](https://img.shields.io/badge/Immich-3.x-4250AF.svg)](https://immich.app)
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/jkaberg)
 
-Face recognition for Home Assistant, using the people you've already named in [Immich](https://immich.app). Who's There shows who is in front of a camera right now: their names, or `Unknown` for a face that isn't in your library.
-
-Nothing to enroll: name someone in Immich and the camera knows them within five minutes.
+Who's There tells Home Assistant who is in front of a camera. It recognises the people you have named in [Immich](https://immich.app), and shows `Unknown` for anyone else.
 
 ## What it does
 
-- Reads named faces from Immich's database (read-only) and embeds camera frames with the same model through Immich machine learning.
-- Idles until motion. While motion is on it looks for faces twice a second. A face, the camera's person detection or the doorbell starts recognition at 5 frames a second (10 with Immich ML on a GPU), until everyone in view has a name.
-- Averages each face over its frames, and names it only when the average is clearly closer to one person than to anyone else. Defaults are calibrated on real doorbell recordings: no wrong names, a name about a second after the face is recognisable.
-- Works with any camera Home Assistant can stream, and any binary sensor or event entity as a trigger.
-- Gives you a "people in view" sensor, events, the last face crop and a button to start recognition by hand.
+- Recognises the people you have named in Immich.
+- Names a face about one second after it is visible.
+- Works with any camera Home Assistant can stream. Motion, person detection or a doorbell press triggers detection it.
+- Adds a sensor with the people in the picture, events, a picture of the last face and a button to start recognition by hand.
+- Runs locally.
+- Can upload faces it could not name to an Immich album, so you can name them and improve recognition.
 
 ## Requirements
 
 - Home Assistant 2026.1 or newer.
-- Immich 3.x, with its Postgres (port 5432) and machine learning (port 3003) reachable from Home Assistant. In Docker, put Home Assistant on Immich's network; the database service is called `database`.
-- A database user that can read Immich's tables. Immich's own user works, however a read-only one is better:
+- Immich 3.x. Home Assistant must reach Immich's database (Postgres, port 5432) and machine learning (port 3003). On Docker, put Home Assistant on Immich's network. The database host is then `database`.
+- A database user that can read Immich's tables. Immich's own user works. A read-only user is safer:
 
   ```sql
   CREATE ROLE whosthere LOGIN PASSWORD '...';
@@ -30,12 +29,17 @@ Nothing to enroll: name someone in Immich and the camera knows them within five 
     "user", system_metadata, asset_face_audit, person_audit TO whosthere;
   ```
 
-- Recommended: `MACHINE_LEARNING_MODEL_TTL=0` on Immich machine learning, so the face models never unload and the first face after a quiet hour isn't a second late. Add `MACHINE_LEARNING_PRELOAD__FACIAL_RECOGNITION__DETECTION=buffalo_l` and `..._RECOGNITION=buffalo_l` to have them loaded at start.
-- Optional: Immich machine learning on a GPU. On an Intel iGPU the `release-openvino` image halves the time per frame (157 to 91 ms on a UHD 630); set the camera's frames per second to 10 then.
-- A camera with a stream (RTSP), and something that turns on when a person is there: a person sensor or a doorbell event. Reolink has `Person` and `Visitor`, UniFi Protect has `Person detected` and the doorbell event.
+- A camera with an RTSP stream.
+- A sensor or event that turns on when someone is there. For example `Person` or `Visitor` on Reolink, or `Person detected` or the doorbell event on UniFi Protect.
+
+Recommended settings on Immich machine learning:
+
+- `MACHINE_LEARNING_MODEL_TTL=0` keeps the face models loaded. Without it, the first face after an idle hour takes one extra second.
+- `MACHINE_LEARNING_PRELOAD__FACIAL_RECOGNITION__DETECTION=buffalo_l` and `MACHINE_LEARNING_PRELOAD__FACIAL_RECOGNITION__RECOGNITION=buffalo_l` load the models when Immich starts.
+- Optional: a GPU. On an Intel iGPU, the `release-openvino` image cuts the time per frame from 157 to 91 ms (UHD 630). Then set the camera to 10 frames a second.
 
 > [!NOTE]
-> Database access is needed because Immich's API has no way to match a face against the library, so the integration reads Immich's tables directly. That ties it to Immich's internal schema, which can change between releases. [immich-app/immich#33849](https://github.com/immich-app/immich/pull/33849) adds a face search endpoint. Once that is in an Immich release, the database access goes away and an API key is enough.
+> Who's There reads Immich's database because Immich's API can't search faces yet. An Immich update that changes the database can therefore break Who's There. [immich-app/immich#33849](https://github.com/immich-app/immich/pull/33849) adds face search to the API. Once it is released, Who's There will use an API key instead of the database.
 
 ## Installation
 
@@ -54,7 +58,7 @@ Nothing to enroll: name someone in Immich and the camera knows them within five 
 2. Copy `custom_components/whosthere/` into the `custom_components/` folder of your Home Assistant configuration. Create the folder if it's missing.
 3. Restart Home Assistant.
 
-A manual install doesn't update itself. Repeat these steps for every release.
+Manual installs don't update. Repeat these steps for each release.
 
 ## Setup
 
@@ -62,16 +66,16 @@ A manual install doesn't update itself. Repeat these steps for every release.
 
 1. Select the button above. Or go to **Settings** > **Devices & services**, select **Add integration**, and search for **Who's There**.
 2. Enter the Immich machine learning URL and the database connection.
-3. Pick the Immich user whose named people to recognise. This is only asked when more than one user has named people.
+3. Pick the Immich user whose people to recognise. You only get this step if more than one user has named people.
 
-The library copy is the newest 40 usable faces of each named person, read in a second or two. A change check runs every five minutes and the copy is re-read only when Immich changed.
+Who's There copies the newest 40 usable faces of each named person. This takes a second or two. Every five minutes it checks Immich, and copies again only if something changed.
 
-## After setup
+## Add a camera
 
 1. Select **Add camera** on the Who's There entry, and choose the camera.
-2. The triggers (person, visitor, doorbell) and motion sensors are suggested from the camera's own device. Check them and continue.
-3. Leave **Response** on **Instant** unless the camera's bandwidth matters. It keeps the stream connected without decoding and Immich's face models loaded, so recognition starts within a tenth of a second. It costs about 2 % of one CPU core.
-4. Walk up to the camera, and watch `sensor.<camera>_people_in_view`. Every result's distance and margin is on `event.<camera>_face_recognition`; [docs/tuning.md](docs/tuning.md) explains the thresholds under **Reconfigure** on the camera.
+2. Check the suggested triggers (person, visitor, doorbell) and motion sensors. They come from the camera's device.
+3. Keep **Response** on **Instant**. Recognition then starts within a tenth of a second, for about 2 % of one CPU core. Pick another option only to save camera bandwidth.
+4. Walk up to the camera and watch `sensor.<camera>_people_in_view`. `event.<camera>_face_recognition` shows the distance and margin of each result. Change the thresholds under **Reconfigure** on the camera. [docs/tuning.md](docs/tuning.md) explains them.
 
 ## Entities
 
@@ -79,30 +83,43 @@ Each camera gets its own device:
 
 | Entity | What it shows |
 |---|---|
-| `sensor.<camera>_people_in_view` | Who is in view right now: names, `Unknown` for a face not in Immich, or `Nobody`. Attributes `people` (list of names) and `unknown` (count) for automations |
-| `binary_sensor.<camera>_recognizing_faces` | On while recognising (a person/visitor/doorbell trigger, or a face seen during motion) |
-| `event.<camera>_face_recognition` | `recognized` once per name per visit, and `unknown`. Attributes carry the last result's name, distance, margin and latency |
-| `image.<camera>_last_face` | A crop of the last face, named or not |
+| `sensor.<camera>_people_in_view` | Who is in view: names, `Unknown` for a face not in Immich, or `Nobody`. Attributes `people` (list of names) and `unknown` (count) for automations |
+| `binary_sensor.<camera>_recognizing_faces` | On while recognising: after a person, visitor or doorbell trigger, or a face seen during motion |
+| `event.<camera>_face_recognition` | `recognized` once per name per visit, or `unknown`. Attributes: name, distance, margin and latency of the last result |
+| `image.<camera>_last_face` | A picture of the last face, named or not |
 | `switch.<camera>_face_recognition` | Turns recognition off |
-| `button.<camera>_recognize_face_now` | Starts recognition by hand, for 10 seconds |
+| `button.<camera>_recognize_face_now` | Starts recognition for 10 seconds |
 
-On the camera's device these show the Who's There logo, so they stand apart from the camera's own entities; the switch is under Configuration and the binary sensor under Diagnostic. The face crop keeps its own picture.
+These entities use the Who's There logo as their icon, so you can tell them from the camera's own. The face picture shows the face. The switch is under Configuration, the binary sensor under Diagnostic.
 
 The library gets a device named after the Immich user, with `sensor.<library>_known_people` and `button.<library>_re_read_face_library`.
 
 ## How it decides
 
-A face is followed across frames and its last 8 frames are averaged. It gets a name when that average is within `max_distance` (0.58) of a person in Immich, at least `min_margin` (0.12) closer than the next person, with at least `min_frames` (2) frames in it. A face whose closest person stays further than `unknown_distance` (0.68) shows as `Unknown`; in between it is left undecided, which is usually someone you know who is turned away.
+Who's There follows each face across frames and averages its last 8 frames. Distance measures how far that average is from a person in Immich. Lower is a closer match.
 
-Recognition looks for faces while motion is on, and runs fast from the first face or the first person/visitor/doorbell trigger until every face in view has a name. It stops 3 seconds after the last trigger turns off and no face is in view.
+A face gets a name when all three are true:
 
-The defaults are calibrated on real doorbell recordings. How it works, every setting with example values, and how to tune from your own results: [docs/tuning.md](docs/tuning.md).
+- Distance to the person is at most `max_distance` (0.58).
+- The next closest person is at least `min_margin` (0.12) further away.
+- The average has at least `min_frames` (2) frames.
+
+A face is `Unknown` when even the closest person is further than `unknown_distance` (0.68). Between 0.58 and 0.68 the face stays undecided. That is usually someone you know who is facing away.
+
+Who's There doesn't look for faces until something moves. During motion it checks twice a second. From the first face, or a person or doorbell trigger, it runs at 5 frames a second (10 with Immich machine learning on a GPU) until every face in view has a name. It stops 3 seconds after the last trigger turns off and no face is in view.
+
+[docs/tuning.md](docs/tuning.md) covers every setting with example values, and how to tune from your own results.
 
 ## Privacy
 
-Everything stays local, and nothing is written to Immich unless you turn on the door album. Home Assistant stores the copy of the face embeddings and one face crop for the model warm-up in `config/.storage/whosthere_*`, and its backups include them. Someone removed or unnamed in Immich leaves the copy at the next check, and faces in Immich's locked folder are never read. Visit frames are kept in memory only.
+Everything stays local. Who's There writes nothing to Immich unless you turn on the door album.
 
-The door album (optional, off by default) uploads faces the camera could not name to an Immich album, archived, so you can name them there and the library learns the door's own light and angles. That stores visitors' faces in Immich, strangers included: unnamed ones go to Immich's trash after 7 days (configurable). How it works and its safeguards: [docs/door-album.md](docs/door-album.md).
+- The face data copy, and one face picture for warming up the model, are stored in `config/.storage/whosthere_*`. Home Assistant backups include them.
+- People you remove or unname in Immich are dropped at the next check.
+- Faces in Immich's locked folder are never read.
+- Camera frames stay in memory and are never saved.
+
+The door album is optional and off by default. It uploads faces the camera couldn't name to an archived Immich album. Name them there, and recognition improves for that camera's light and angle. This stores visitors' faces in Immich, strangers included. Faces nobody names go to Immich's trash after 7 days. You can change the number of days. See [docs/door-album.md](docs/door-album.md) for details and safeguards.
 
 ## Documentation
 
@@ -116,7 +133,11 @@ The door album (optional, off by default) uploads faces the camera could not nam
 
 ### Debug logging
 
-Under **Settings** > **Devices & services** > **Who's There**, open the menu and pick **Enable debug logging**, reproduce the problem, then **Disable debug logging** to download the log. Or in `configuration.yaml`:
+1. Go to **Settings** > **Devices & services** > **Who's There**, open the menu and select **Enable debug logging**.
+2. Reproduce the problem.
+3. Select **Disable debug logging**. The log downloads.
+
+Or add this to `configuration.yaml`:
 
 ```yaml
 logger:
@@ -126,9 +147,9 @@ logger:
 
 ### Issues
 
-- **Bugs and feature requests:** [Issues](https://github.com/jkaberg/hass-whosthere/issues). Include a debug log and the integration's **Download diagnostics** (on the entry's ⋮ menu), since it shows what the last visits saw.
+Report bugs and feature requests under [Issues](https://github.com/jkaberg/hass-whosthere/issues). Include a debug log and the diagnostics (**Download diagnostics** in the entry's ⋮ menu). The diagnostics show what the camera saw during the last visits.
 
-Who's There is a spare-time project, and pull requests are the best way to help. The checks run with:
+Who's There is a spare-time project. Pull requests are the best way to help. Run the checks with:
 
 ```sh
 uv sync
