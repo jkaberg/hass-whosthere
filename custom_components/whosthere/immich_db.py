@@ -70,8 +70,9 @@ DOOR_KEY = "whosthere"
 # ...) so a run of daytime visits can't push out every infrared face. Night is
 # a colourless frame, read from Immich's thumbhash: both chroma averages at
 # their midpoint (32 | 32 << 6 = 2080) and no chroma detail (both scales 0).
-# Postgres gives | & << >> one precedence, left to right: hence the brackets. Measured on 85 door frames: the 7 infrared ones
-# exactly, none of the grey winter daylight ones.
+# Postgres gives | & << >> one precedence, left to right: hence the brackets.
+# Measured on 85 door frames: the 7 infrared ones exactly, none of the grey
+# winter daylight ones.
 _FACES = """
 with faces as (
   select p."personGroupId" pid, p.name, f.id fid, fs.embedding, m."assetId" is not null door,

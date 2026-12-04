@@ -220,6 +220,7 @@ def test_door_face_names_when_the_photos_agree():
 
 def test_face_that_came_close_is_not_unknown_when_it_turns_away():
     import numpy as np
+
     a, b = np.zeros(8, np.float32), np.zeros(8, np.float32)
     a[0], b[1] = 1, 1
     rules = Rules(max_distance=0.2, min_margin=0.1, min_frames=2, track_mean=True, track_window=2, unknown_distance=0.7)

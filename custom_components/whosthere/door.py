@@ -21,7 +21,7 @@ from .imaging import crop_face, face_sharpness
 from .immich import ImmichAuthError, ImmichError
 from .immich_api import ImmichAPI, ImmichNotFound
 from .immich_db import DOOR_KEY, ImmichDB
-from .models import Box
+from .models import Box, RunBlocking, face_size
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -116,9 +116,6 @@ def sharpest(shots: list[Shot]) -> Pick:
         if s.quality >= GOOD_SHOT * top
     ]
     return max(picks, key=lambda p: p.sharpness * (1 - 0.5 * p.off_centre**2))
-
-
-RunBlocking = Callable[..., Awaitable]
 
 
 class DoorAlbum:
@@ -238,7 +235,7 @@ class DoorAlbum:
             meta |= {
                 "sharpness": round(pick.sharpness, 1),
                 "off_centre": round(pick.off_centre, 2),
-                "face_px": round(min(pick.shot.box[2] - pick.shot.box[0], pick.shot.box[3] - pick.shot.box[1])),
+                "face_px": round(face_size(pick.shot.box)),
             }
         asset = await self.api.upload(
             jpeg, f"whosthere-{stamp}-{face.kind}.jpg", at, self.settings.archive, {DOOR_KEY: meta}

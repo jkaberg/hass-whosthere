@@ -22,7 +22,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import voluptuous as vol
 from yarl import URL
 
-from .backend import IMMICH_RULES
+from .backend import IMMICH_RULES, immich_db
 from .const import (
     BACKEND_IMMICH,
     CONF_ALBUM,
@@ -66,7 +66,7 @@ from .const import (
 from .door import IMAGE_CROP, IMAGE_FRAME, KINDS_ALL, KINDS_UNDECIDED
 from .immich import ImmichAuthError, ImmichError, ImmichML
 from .immich_api import ImmichAPI
-from .immich_db import ImmichDB, ImmichSchemaError, ImmichUser
+from .immich_db import ImmichSchemaError, ImmichUser
 from .talk import can_speak
 from .triggers import TRIGGER_DOMAINS
 
@@ -92,18 +92,23 @@ SECTION_OPTIONS = "options"  # door album behaviour
 SECTION_TUNING = "tuning"  # recognition thresholds of a camera
 
 
-def _db(data: dict, owner: str | None = None) -> ImmichDB:
-    return ImmichDB(
-        data[CONF_DB_HOST], data[CONF_DB_PORT], data[CONF_DB_USER], data[CONF_DB_PASSWORD], data[CONF_DB_NAME], owner
-    )
-
-
 def _error(e: ImmichError) -> str:
     if isinstance(e, ImmichAuthError):
         return "invalid_auth"
     if isinstance(e, ImmichSchemaError):
         return "unsupported_schema"
     return "cannot_connect"
+
+
+def _server_input(user_input: dict) -> dict:
+    """The server form's input, defaults filled in."""
+    d = {**SERVER_DEFAULTS, **_flat(user_input)}
+    d[CONF_DB_PORT] = int(d[CONF_DB_PORT])
+    return d
+
+
+def _password() -> selector.TextSelector:
+    return selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))
 
 
 def _flat(user_input: dict) -> dict:
@@ -158,7 +163,6 @@ def guess_api_url(ml_url: str) -> str:
 
 
 def _server_schema(d: dict) -> vol.Schema:
-    password = selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))
     connection = vol.Schema(
         {
             vol.Required(CONF_DB_PORT, default=d.get(CONF_DB_PORT)): selector.NumberSelector(
@@ -172,7 +176,7 @@ def _server_schema(d: dict) -> vol.Schema:
         {
             vol.Required(CONF_ML_URL, default=d.get(CONF_ML_URL)): str,
             vol.Required(CONF_DB_HOST, default=d.get(CONF_DB_HOST)): str,
-            vol.Required(CONF_DB_PASSWORD, default=d.get(CONF_DB_PASSWORD, "")): password,
+            vol.Required(CONF_DB_PASSWORD, default=d.get(CONF_DB_PASSWORD, "")): _password(),
             vol.Required(SECTION_CONNECTION): section(connection, {"collapsed": True}),
         }
     )
@@ -196,9 +200,7 @@ def _door_schema(d: dict) -> vol.Schema:
     return vol.Schema(
         {
             vol.Required(CONF_API_URL, default=d[CONF_API_URL]): str,
-            vol.Required(CONF_API_KEY, default=d.get(CONF_API_KEY, "")): selector.TextSelector(
-                selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-            ),
+            vol.Required(CONF_API_KEY, default=d.get(CONF_API_KEY, "")): _password(),
             vol.Required(CONF_ALBUM, default=d[CONF_ALBUM]): str,
             vol.Required(SECTION_OPTIONS): section(options, {"collapsed": True}),
         }
@@ -223,7 +225,7 @@ class WhosThereConfigFlow(ConfigFlow, domain=DOMAIN):
         if not await ImmichML(async_get_clientsession(self.hass), data[CONF_ML_URL]).ping():
             return {CONF_ML_URL: "ml_unreachable"}
         try:
-            self._users = [u for u in await _db(data).users() if u.people]
+            self._users = [u for u in await immich_db(data).users() if u.people]
         except ImmichError as e:
             return {"base": _error(e)}
         return {} if self._users else {"base": "no_people"}
@@ -233,8 +235,7 @@ class WhosThereConfigFlow(ConfigFlow, domain=DOMAIN):
         the database password is left to fill in."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            user_input = {**SERVER_DEFAULTS, **_flat(user_input)}
-            user_input[CONF_DB_PORT] = int(user_input[CONF_DB_PORT])
+            user_input = _server_input(user_input)
             errors = await self._check_server(user_input)
             if not errors:
                 self._server = {CONF_BACKEND: BACKEND_IMMICH, **user_input}
@@ -252,7 +253,7 @@ class WhosThereConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             owner = user_input[CONF_OWNER]
             try:
-                await _db(self._server, owner).probe()
+                await immich_db(self._server, owner).probe()
             except ImmichError as e:
                 errors["base"] = _error(e)
             else:
@@ -281,8 +282,7 @@ class WhosThereConfigFlow(ConfigFlow, domain=DOMAIN):
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
-            user_input = {**SERVER_DEFAULTS, **_flat(user_input)}
-            user_input[CONF_DB_PORT] = int(user_input[CONF_DB_PORT])
+            user_input = _server_input(user_input)
             errors = await self._check_server(user_input)
             if not errors and not any(u.id == entry.data[CONF_OWNER] for u in self._users):
                 errors = {"base": "owner_missing"}
@@ -496,7 +496,7 @@ class CameraFlow(ConfigSubentryFlow):
                 user_input = {
                     k: v
                     for k, v in user_input.items()
-                    if k not in defaults or k in (CONF_STREAM_MODE,) or v != defaults[k]
+                    if k not in defaults or k == CONF_STREAM_MODE or v != defaults[k]
                 }
                 return self.async_update_and_abort(
                     self._get_entry(),

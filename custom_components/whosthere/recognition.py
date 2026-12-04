@@ -14,7 +14,7 @@ margin can be computed.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 import logging
 import math
 import os
@@ -26,11 +26,9 @@ import numpy as np
 from .decision import Rules
 from .gallery import Gallery, Match
 from .imaging import crop_face
-from .models import BackendError, DetectedFace, FaceRecord, Observation, ObservedFace
+from .models import BackendError, DetectedFace, FaceRecord, Observation, ObservedFace, RunBlocking
 
 _LOGGER = logging.getLogger(__name__)
-
-RunBlocking = Callable[..., Awaitable]
 
 WARMUP_EVERY_S = 120  # Immich unloads models after MACHINE_LEARNING_MODEL_TTL (300 s)
 WARM_CROP_MAX_AGE_S = 7 * 24 * 3600

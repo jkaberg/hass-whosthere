@@ -28,6 +28,7 @@ them any other way.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import secrets
 import time
@@ -39,6 +40,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from yarl import URL
 
+from .const import DOMAIN
+
 _LOGGER = logging.getLogger(__name__)
 
 GO2RTC = "go2rtc"  # where the go2rtc integration keeps its url and session
@@ -48,8 +51,8 @@ PAD_S = 2.5  # silence after a clip, so the camera plays what it has buffered
 RENDER_TIMEOUT_S = 30  # text-to-speech is made while ffmpeg reads it
 MAX_CLIP_BYTES = 20 * 1024 * 1024  # about 10 minutes at 16 kHz
 CLIP_TTL_S = 300
-CLIP_PATH = "/api/whosthere/speaker/{token}.wav"
-CLIPS = "whosthere_speaker_clips"  # hass.data: token -> (wav, expires)
+CLIP_PATH = f"/api/{DOMAIN}/speaker/{{token}}.wav"
+CLIPS = f"{DOMAIN}_speaker_clips"  # hass.data: token -> (wav, expires)
 
 
 class TalkError(Exception):
@@ -88,7 +91,7 @@ class ClipView(HomeAssistantView):
     fetches without Home Assistant credentials, as it does a TTS proxy URL."""
 
     url = CLIP_PATH.replace("{token}", "{token:[A-Za-z0-9_-]+}")
-    name = "api:whosthere:speaker"
+    name = f"api:{DOMAIN}:speaker"
     requires_auth = False
 
     async def get(self, request: web.Request, token: str) -> web.Response:
@@ -107,12 +110,11 @@ def register_view(hass: HomeAssistant) -> None:
 async def render(hass: HomeAssistant, url: str) -> bytes:
     """`url` decoded to mono 16 kHz WAV with PAD_S of silence at the end."""
     binary = "ffmpeg"
-    try:
+    # the ffmpeg integration's binary when it is set up (its library may be missing)
+    with contextlib.suppress(ImportError, ValueError):
         from homeassistant.components.ffmpeg import get_ffmpeg_manager
 
         binary = get_ffmpeg_manager(hass).binary
-    except Exception:
-        pass
     args = [binary, "-hide_banner", "-v", "error", "-i", url, "-vn", "-ac", "1", "-ar", "16000"]
     args += ["-af", f"apad=pad_dur={PAD_S}", "-f", "wav", "-"]
     try:

@@ -56,7 +56,7 @@ from .const import (
 from .decision import Session, Track
 from .door import KIND_UNDECIDED, KIND_UNKNOWN, DoorFace, Shot
 from .imaging import crop_face
-from .models import BackendError
+from .models import BackendError, face_size
 from .stream import Frame
 from .triggers import ROLE_VISIT, ROLE_WARMUP, TriggerWatcher, is_pulse
 
@@ -235,9 +235,7 @@ class Engine:
 
     @callback
     def _warm_models(self, _now=None) -> None:
-        task = self.hass.async_create_background_task(self._warm_up_models(), f"{DOMAIN} warm-up")
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._track(self._tasks, self._warm_up_models(), "warm-up")
 
     async def _warm_up_models(self) -> None:
         # until a face has been recognised the backend has no face to warm up
@@ -307,9 +305,13 @@ class Engine:
             self.source.activate(visit.started + MAX_VISIT_S + 60, fps)
 
     def _spawn(self, visit: Visit, coro) -> None:
-        task = self.hass.async_create_background_task(coro, f"{DOMAIN} visit")
-        visit.tasks.add(task)
-        task.add_done_callback(visit.tasks.discard)
+        self._track(visit.tasks, coro, "visit")
+
+    def _track(self, tasks: set, coro, name: str) -> None:
+        """A background task, kept in `tasks` (cancelled on stop) until it ends."""
+        task = self.hass.async_create_background_task(coro, f"{DOMAIN} {name}")
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
     def _wanted(self, visit: Visit, now: float) -> bool:
         """Is there still a reason to look?"""
@@ -349,7 +351,7 @@ class Engine:
         if jpeg and self.visit is visit and visit.frames == 0:
             if visit.first_snapshot_ms is None:
                 visit.first_snapshot_ms = round((time.monotonic() - visit.started) * 1000)
-            self._on_frame(Frame(jpeg, 0, 0, time.monotonic(), False), snapshot=True)
+            self._on_frame(Frame(jpeg, 0, 0, time.monotonic(), False))
 
     @callback
     def _end_visit(self, visit: Visit) -> None:
@@ -412,7 +414,7 @@ class Engine:
             self.hass.loop.call_soon_threadsafe(self._on_frame, frame)
 
     @callback
-    def _on_frame(self, frame: Frame, snapshot: bool = False) -> None:
+    def _on_frame(self, frame: Frame) -> None:
         visit = self.visit
         if visit is None:
             return
@@ -449,11 +451,7 @@ class Engine:
         if visit.first_result_ms is None:
             visit.first_result_ms = round((now - visit.started) * 1000)
         w, h = obs.width, obs.height
-        usable = [
-            f
-            for f in obs.faces
-            if f.score >= self.min_face_score and min(f.box[2] - f.box[0], f.box[3] - f.box[1]) >= self.min_face_px
-        ]
+        usable = [f for f in obs.faces if f.score >= self.min_face_score and face_size(f.box) >= self.min_face_px]
         if not usable:
             return
         visit.last_face_at = now
@@ -498,7 +496,7 @@ class Engine:
         for f, t in zip(usable, visit.session.frame_tracks, strict=False):
             if t.decided:
                 continue
-            shot = Shot(jpeg, f.box, w, h, f.score * min(f.box[2] - f.box[0], f.box[3] - f.box[1]), now)
+            shot = Shot(jpeg, f.box, w, h, f.score * face_size(f.box), now)
             if id(t) not in visit.door:
                 visit.door[id(t)] = (t, DoorFace(self.title, "", None, []))
             visit.door[id(t)][1].add(shot)

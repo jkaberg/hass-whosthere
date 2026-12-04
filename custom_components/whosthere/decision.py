@@ -22,8 +22,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .gallery import Match
-
-Box = tuple[float, float, float, float]
+from .models import Box
 
 TRACK_GAP_S = 2.0  # a face not seen for this long starts a new track
 
@@ -81,7 +80,6 @@ class Track:
     best: dict[str, Match] = field(default_factory=dict)
     decided: str | None = None
     recent: deque = field(default_factory=deque)  # last normalised embeddings (track_mean)
-    last_match: Match | None = None  # the newest evidence: mean match, or this frame's
     # how close this face ever came to anyone in the photos: a face is only
     # "unknown" if it never came close, not because its last frames (turning
     # away, walking off) were poor
@@ -145,7 +143,6 @@ class Session:
                     t.recent.popleft()
                 n = len(t.recent)
                 m = self.matcher(np.mean(t.recent, axis=0))
-            t.last_match = m
             if m is not None:
                 t.closest = min(t.closest, m.nearest_by_photo)
             rows.append((t, m, n))
@@ -213,14 +210,7 @@ class Session:
     def unknown_faces(self) -> int:
         """Faces followed for at least min_frames frames, never decided, and
         clearly nobody in the library (beyond unknown_distance)."""
-        r = self.rules
-        return sum(
-            1
-            for t in self.tracks
-            if not t.decided
-            and t.seen >= r.min_frames
-            and (r.unknown_distance >= 1.0 or t.closest > r.unknown_distance)
-        )
+        return sum(1 for t in self.tracks if self._unknown(t, self.rules.min_frames))
 
     def present(self, at: float, hold: float) -> list[str]:
         """Names whose face was seen within `hold` seconds before `at`."""
@@ -234,15 +224,13 @@ class Session:
         """Faces seen within `hold` seconds that stayed without a name for
         `min_seen` sightings (sooner would flash a known person as unknown
         while their evidence builds up)."""
+        seen = max(min_seen, self.rules.min_frames)
+        return sum(1 for t in self.tracks if at - t.last_at <= hold and self._unknown(t, seen))
+
+    def _unknown(self, t: Track, min_seen: int) -> bool:
+        """Never named, seen often enough, and never close to anyone in the library."""
         r = self.rules
-        return sum(
-            1
-            for t in self.tracks
-            if not t.decided
-            and at - t.last_at <= hold
-            and t.seen >= max(min_seen, r.min_frames)
-            and (r.unknown_distance >= 1.0 or t.closest > r.unknown_distance)
-        )
+        return not t.decided and t.seen >= min_seen and (r.unknown_distance >= 1.0 or t.closest > r.unknown_distance)
 
     def settled(self, window: int = 3) -> bool:
         """Something was decided and every face of the last `window` frames is decided."""

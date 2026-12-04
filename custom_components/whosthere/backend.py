@@ -65,15 +65,16 @@ IMMICH_RULES = Rules(
 )
 
 
-def _db(entry: ConfigEntry) -> ImmichDB:
-    d = {**DOOR_DEFAULTS, **entry.data}
+def immich_db(data: dict, owner: str | None = None) -> ImmichDB:
+    """The Immich database of an entry's data (or of a setup form, with `owner`)."""
+    d = {**DOOR_DEFAULTS, **data}
     return ImmichDB(
         d[CONF_DB_HOST],
         d[CONF_DB_PORT],
         d[CONF_DB_USER],
         d[CONF_DB_PASSWORD],
         d[CONF_DB_NAME],
-        d[CONF_OWNER],
+        owner or d.get(CONF_OWNER),
         FACES_PER_PERSON,
         door_faces_per_person=int(d[CONF_DOOR_FACES]),
     )
@@ -93,7 +94,7 @@ def door_settings(data: dict) -> DoorSettings:
 
 def _immich(hass: HomeAssistant, entry: ConfigEntry, on_change: Callable[[], None]) -> Recognizer:
     d = entry.data
-    db = _db(entry)
+    db = immich_db(d)
     ml = ImmichML(async_get_clientsession(hass), d[CONF_ML_URL])
     return EmbeddingRecognizer(
         ml,
@@ -126,14 +127,13 @@ class Backend:
         self.model = MODELS[self.kind]
         self.signal = SIGNAL_GALLERY.format(entry.entry_id)
         self.recognizer: Recognizer = _FACTORIES[self.kind](hass, entry, self._notify)
-        self._unsub: Callable | None = None
-        self._unsub_door: Callable | None = None
+        self._unsubs: list[Callable] = []
         self._tasks: set[asyncio.Task] = set()  # cancelled on stop
         self.door: DoorAlbum | None = None
         if self.kind == BACKEND_IMMICH and entry.data.get(CONF_DOOR):
             self.door = DoorAlbum(
                 ImmichAPI(async_get_clientsession(hass), entry.data[CONF_API_URL], entry.data[CONF_API_KEY]),
-                _db(entry),
+                immich_db(entry.data),
                 entry.entry_id,
                 door_settings(entry.data),
                 hass.async_add_executor_job,
@@ -143,20 +143,16 @@ class Backend:
     async def async_start(self) -> None:
         await self.recognizer.load()
         self._spawn(self.async_refresh(), "face library")
-        self._unsub = async_track_time_interval(
-            self.hass,
-            self._tick_refresh,
-            timedelta(minutes=REFRESH_MINUTES),
+        self._unsubs.append(
+            async_track_time_interval(self.hass, self._tick_refresh, timedelta(minutes=REFRESH_MINUTES))
         )
         ir.async_delete_issue(self.hass, DOMAIN, f"door_auth_{self.entry.entry_id}")
         if self.door:
             door = self.door
             door.start(lambda coro: self._spawn(coro, "door album"))
             self._spawn(door.expire(), "door album expiry")
-            self._unsub_door = async_track_time_interval(
-                self.hass,
-                self._tick_expire,
-                timedelta(hours=DOOR_EXPIRE_HOURS),
+            self._unsubs.append(
+                async_track_time_interval(self.hass, self._tick_expire, timedelta(hours=DOOR_EXPIRE_HOURS))
             )
 
     # Timer actions must be callbacks: Home Assistant runs a plain function
@@ -179,12 +175,9 @@ class Backend:
     def stop(self) -> None:
         for task in list(self._tasks):
             task.cancel()
-        if self._unsub:
-            self._unsub()
-            self._unsub = None
-        if self._unsub_door:
-            self._unsub_door()
-            self._unsub_door = None
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
         if self.door:
             self.door.stop()
 

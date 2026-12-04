@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -9,6 +10,14 @@ import numpy as np
 from .gallery import Match
 
 Box = tuple[float, float, float, float]  # x1, y1, x2, y2 in pixels of the image sent
+
+# runs a blocking function in a worker thread (Home Assistant's executor)
+RunBlocking = Callable[..., Awaitable]
+
+
+def face_size(box: Box) -> float:
+    """A face's smaller side, in the box's pixels."""
+    return min(box[2] - box[0], box[3] - box[1])
 
 
 class BackendError(Exception):

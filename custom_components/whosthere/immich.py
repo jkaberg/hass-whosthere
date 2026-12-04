@@ -8,7 +8,6 @@ import uuid
 import aiohttp
 import numpy as np
 
-from .imaging import crop_face  # noqa: F401  re-exported for tools/
 from .models import BackendAuthError, BackendError, DetectedFace
 
 DEFAULT_MODEL = "buffalo_l"

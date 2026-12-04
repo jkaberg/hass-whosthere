@@ -9,6 +9,7 @@ camera snapshot. Results never contain the stream URL.
 from __future__ import annotations
 
 import io
+import json
 import random
 import time
 from typing import Any
@@ -35,6 +36,14 @@ def _engine(entry):
 
 def _ms(a: float, b: float | None) -> float | None:
     return None if b is None else round((b - a) * 1000, 1)
+
+
+def _safe(url: str, fn, *args):
+    """Run one measurement; an error becomes its result, without the stream URL."""
+    try:
+        return fn(*args)
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}".replace(url, "<url>")[:300]}
 
 
 def _cold(url: str, options: dict, gop_wait: float = 12.0) -> dict:
@@ -230,13 +239,10 @@ async def _run(hass: HomeAssistant, call: ServiceCall) -> dict:
         return {"error": "no stream source"}
     runs = int(call.data.get("runs", 3))
     names = call.data.get("variants", list(VARIANTS))
-    res: dict[str, Any] = {"camera": engine.camera, "stream_connected_by_engine": engine.source._source.stats.connected}
+    res: dict[str, Any] = {"camera": engine.camera, "stream_connected_by_engine": engine.source.stats.connected}
 
     def safe(fn, *a):
-        try:
-            return fn(*a)
-        except Exception as e:
-            return {"error": f"{type(e).__name__}: {e}".replace(url, "<url>")[:200]}
+        return _safe(url, fn, *a)
 
     cold: dict[str, list] = {}
     for name in names:
@@ -277,8 +283,6 @@ async def _run(hass: HomeAssistant, call: ServiceCall) -> dict:
 
 
 def _save(path: str, res: dict) -> None:
-    import json
-
     with open(path, "w") as f:
         json.dump(res, f, indent=1)
 
@@ -426,10 +430,7 @@ async def _run2(hass: HomeAssistant, call: ServiceCall) -> dict:
     res: dict[str, Any] = {}
 
     def safe(fn, *a):
-        try:
-            return fn(*a)
-        except Exception as e:
-            return {"error": f"{type(e).__name__}: {e}".replace(url, "<url>")[:300]}
+        return _safe(url, fn, *a)
 
     res["trace"] = [
         await hass.async_add_executor_job(safe, _trace, url, opt, tt) for tt in ("AUTO", "SLICE", "NONE", "SLICE")

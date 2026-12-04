@@ -12,7 +12,7 @@ No Home Assistant imports: unit tested with a local video file.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import io
 import logging
 import threading
@@ -47,7 +47,6 @@ class StreamStats:
     dropped_busy: int = 0
     first_frame_ms: float | None = None  # activation -> first frame emitted
     encode_ms: float | None = None
-    extra: dict = field(default_factory=dict)
 
 
 def _encode(frame: av.VideoFrame, max_width: int) -> tuple[bytes, int, int]:
@@ -211,15 +210,12 @@ class FrameSource(threading.Thread):
                 if active:
                     frames = self._decode(ctx, pkt)
                     if frames and now - last_emit >= self._interval:
-                        if not self._is_busy():
-                            self._emit(frames[-1], now, preroll=False)
-                            last_emit = now
-                        elif now >= last_emit + self._cycle - tick:
-                            # The backend is busy with the frame encoded at last_emit,
-                            # and returns about one cycle after that encode started:
-                            # encode the next one now, a packet early so it is never
-                            # late, and the consumer sends it the moment the request
-                            # returns. Still one encode per frame sent.
+                        # When the backend is busy with the frame encoded at
+                        # last_emit, it returns about one cycle after that encode
+                        # started: encode the next one then, a packet early so it
+                        # is never late, and the consumer sends it the moment the
+                        # request returns. Still one encode per frame sent.
+                        if not self._is_busy() or now >= last_emit + self._cycle - tick:
                             self._emit(frames[-1], now, preroll=False)
                             last_emit = now
                         else:
