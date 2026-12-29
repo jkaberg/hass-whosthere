@@ -42,9 +42,6 @@ from .const import (
     CONF_DOOR_KINDS,
     CONF_DOOR_UPLOAD,
     CONF_FPS,
-    CONF_GO2RTC_PASSWORD,
-    CONF_GO2RTC_URL,
-    CONF_GO2RTC_USER,
     CONF_KEEP_DAYS,
     CONF_MAX_DISTANCE,
     CONF_MIN_FACE_PX,
@@ -70,7 +67,7 @@ from .door import IMAGE_CROP, IMAGE_FRAME, KINDS_ALL, KINDS_UNDECIDED
 from .immich import ImmichAuthError, ImmichError, ImmichML
 from .immich_api import ImmichAPI
 from .immich_db import ImmichSchemaError, ImmichUser
-from .talk import Go2rtc, has_two_way_audio
+from .talk import has_two_way_audio
 from .triggers import TRIGGER_DOMAINS
 
 SERVER_DEFAULTS = {
@@ -456,8 +453,6 @@ def suggest_camera(hass, cameras: list[str]) -> str | None:
 class CameraFlow(ConfigSubentryFlow):
     """Add or change one camera."""
 
-    _data: dict[str, Any]  # the camera's options, while the speaker step is open
-
     def _defaults(self) -> dict:
         entry = self._get_entry()
         rt = getattr(entry, "runtime_data", None)
@@ -503,7 +498,7 @@ class CameraFlow(ConfigSubentryFlow):
     async def async_step_triggers(self, user_input: dict | None = None) -> SubentryFlowResult:
         camera = self._camera
         if user_input is not None:
-            return await self._speaker_or_save({CONF_CAMERA: camera, **user_input})
+            return self._save({CONF_CAMERA: camera, **user_input})
         triggers, warm = suggest_triggers(self.hass, camera)
         d = {**self._defaults(), CONF_TRIGGERS: triggers, CONF_WARMUP: warm}
         speaker = has_two_way_audio(self.hass, camera)
@@ -531,37 +526,12 @@ class CameraFlow(ConfigSubentryFlow):
                     for k, v in user_input.items()
                     if k not in defaults or k == CONF_STREAM_MODE or v != defaults[k]
                 }
-                return await self._speaker_or_save(user_input)
+                return self._save(user_input)
         d = {**self._defaults(), **sub.data, **(user_input or {})}
         # offered for a camera with two-way audio; kept visible once on, so it can be turned off
         speaker = bool(d[CONF_SPEAKER]) or has_two_way_audio(self.hass, d[CONF_CAMERA])
         schema = _camera_schema(d, tuning=True, door=self._door_on(), speaker=speaker)
         return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)
-
-    async def _speaker_or_save(self, data: dict) -> SubentryFlowResult:
-        """The speaker needs a go2rtc server; without the speaker, that is all."""
-        self._data = data
-        return await self.async_step_speaker() if data.get(CONF_SPEAKER) else self._save(data)
-
-    async def async_step_speaker(self, user_input: dict | None = None) -> SubentryFlowResult:
-        """The go2rtc server that sends messages to the camera's speaker."""
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            server = Go2rtc.from_options(user_input)
-            error = await server.check(self.hass) if server else "go2rtc_url"
-            if error is None:
-                return self._save({**self._data, **user_input})
-            errors["base"] = error
-        saved = self._get_reconfigure_subentry().data if self.source == SOURCE_RECONFIGURE else {}
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_GO2RTC_URL): str,
-                vol.Optional(CONF_GO2RTC_USER): str,
-                vol.Optional(CONF_GO2RTC_PASSWORD): _password(),
-            }
-        )
-        schema = self.add_suggested_values_to_schema(schema, saved if user_input is None else user_input)
-        return self.async_show_form(step_id="speaker", data_schema=schema, errors=errors)
 
     def _save(self, data: dict) -> SubentryFlowResult:
         camera = data[CONF_CAMERA]

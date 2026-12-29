@@ -207,26 +207,10 @@
             "stream_mode": "Instant keeps the stream connected so recognition starts within about 0.1 s.",
             "speaker": "Adds a media player that plays recordings and text-to-speech on the camera's speaker, over its two-way audio. Offered for cameras with two-way audio."
           }
-        },
-        "speaker": {
-          "title": "Speaker",
-          "description": "Messages reach the camera's speaker through a go2rtc server. It must be able to reach the camera and Home Assistant, and have ffmpeg installed.",
-          "data": {
-            "go2rtc_url": "go2rtc URL",
-            "go2rtc_username": "Username",
-            "go2rtc_password": "Password"
-          },
-          "data_description": {
-            "go2rtc_url": "For example http://192.168.1.10:1984.",
-            "go2rtc_username": "Leave empty if go2rtc has no login."
-          }
         }
       },
       "error": {
-        "camera_taken": "This camera is already set up.",
-        "go2rtc_url": "Enter a full address that starts with http:// or https://.",
-        "go2rtc_auth": "go2rtc refused the username or password.",
-        "go2rtc_unreachable": "No go2rtc answers at this address."
+        "camera_taken": "This camera is already set up."
       },
       "abort": {
         "reconfigure_successful": "Saved.",
@@ -314,10 +298,6 @@
     "door_auth": {
       "title": "Who's There cannot upload to Immich",
       "description": "The door album is paused: Immich refused the API key ({error}). Recognition is not affected. Give the key the permissions listed in the setup, then reconfigure the entry."
-    },
-    "speaker_server": {
-      "title": "The speaker needs a go2rtc server",
-      "description": "The speaker of {camera} no longer uses Home Assistant's built-in go2rtc. Open the Who's There entry, select Reconfigure on the camera, and enter the address of a go2rtc server. Recognition is not affected."
     }
   },
   "services": {
@@ -349,20 +329,20 @@
     }
   },
   "exceptions": {
-    "speaker_no_go2rtc": {
-      "message": "No go2rtc server is set for the speaker. Reconfigure the camera to add one."
-    },
     "speaker_no_rtsp": {
       "message": "The camera gives no RTSP stream, so its two-way audio cannot be reached. Reolink: set the protocol to RTSP in the integration's options."
     },
     "speaker_failed": {
       "message": "The camera's speaker did not play: {error}"
     },
-    "speaker_auth": {
-      "message": "go2rtc refused the username or password. Reconfigure the camera to change them."
-    },
     "speaker_bad_url": {
       "message": "The speaker only plays media from http and https addresses, and from Home Assistant's own media."
+    },
+    "speaker_no_backchannel": {
+      "message": "The camera's stream has no audio input, so its speaker cannot be reached. Check that two-way audio is on in the camera's own settings."
+    },
+    "speaker_codec": {
+      "message": "The camera's speaker needs a codec Who's There cannot send ({error}). Set the camera's two-way audio to G.711 (PCMU or PCMA) if it lets you."
     }
   }
 }

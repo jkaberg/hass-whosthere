@@ -19,7 +19,7 @@ TriggerWatcher -> Capture -> Recognizer -> decision.Session -> events, entities
 | `gallery.py`, `decision.py`, `stream.py`, `models.py`, `imaging.py` | matching, decisions, decoding, shared types, crops | no |
 | `backend.py` | builds the entry's `Recognizer` by backend type, re-reads the library every 5 min | yes |
 | `engine.py` | one per camera: the staged visit and who is in view | yes |
-| `talk.py`, `media_player.py` | optional speaker: plays media on the camera's two-way audio through go2rtc | yes |
+| `backchannel.py`, `talk.py`, `media_player.py` | optional speaker: plays media on the camera's two-way audio over RTSP | yes |
 
 ## When to look: triggers
 

@@ -7,31 +7,17 @@ It is off by default. Who's There offers it only for a camera that supports two-
 ## Requirements
 
 - Home Assistant 2026.11 or newer.
-- A [go2rtc](https://github.com/AlexxIT/go2rtc) server whose API Who's There can reach, with ffmpeg next to it (the official Docker image has it). go2rtc must be able to reach the camera and Home Assistant. See [Which go2rtc](#which-go2rtc).
 - A camera whose integration reports two-way audio. Reolink does this when the integration's protocol is RTSP (**Settings** > **Devices & services** > **Reolink** > **Configure** > **Protocol**).
+- A camera speaker that takes G.711 audio (PCMU or PCMA), as nearly all do.
 - The Labs preview for two-way audio is not needed. It only adds the talk button to the camera's dashboard view.
 
 ## Turn it on
 
 1. Open the Who's There entry and select **Reconfigure** on the camera. A new camera gets the same option while you add it.
 2. Turn on **Speaker for messages**, and submit.
-3. Enter the URL of the go2rtc server, eg `http://192.168.1.10:1984`, and its username and password if it has them.
-4. `media_player.<camera>_speaker` appears on the camera's device.
+3. `media_player.<camera>_speaker` appears on the camera's device.
 
 Turn the option off and the media player is removed again.
-
-## Which go2rtc
-
-Any go2rtc server works, for example one you already run for other cameras. Home Assistant's own go2rtc is private by default. To use that one, open its API in `configuration.yaml` and restart Home Assistant:
-
-```yaml
-go2rtc:
-  debug_ui: true
-  username: whosthere
-  password: choose-a-password
-```
-
-Then enter `http://localhost:11984` with that username and password. This also opens go2rtc's web page on port 11984 to your network, behind the same login.
 
 ## Use it
 
@@ -102,14 +88,12 @@ Piper has two Norwegian voices, `no_NO-talesyntese-medium` and `no_NO-nvcc-mediu
 
 ## How it works
 
-Home Assistant's two-way audio sends the browser's microphone to go2rtc, which forwards it on the camera's RTSP backchannel. The speaker does the same with a file:
+Who's There talks to the camera directly, with the stream address and login the camera's own integration gives Home Assistant. There is nothing else to set up.
 
-1. Home Assistant's ffmpeg reads the media (a text-to-speech result, a file from **Media**, a URL), and adds 2.5 seconds of silence at the end.
-2. Who's There keeps the result in memory for five minutes, at a URL with a random token.
-3. go2rtc's ffmpeg reads that URL and sends it on the backchannel, in a codec the camera takes (a Reolink doorbell wants PCMU at 8 kHz).
+1. Who's There opens an RTSP session to the camera and asks for its audio input (the ONVIF backchannel).
+2. Home Assistant's ffmpeg turns the media (a text-to-speech result, a file from **Media**, a URL) into the codec the camera takes, and adds 2.5 seconds of silence at the end. A Reolink doorbell takes PCMU at 8 kHz.
+3. Who's There sends it at normal speed, then hangs up.
 
-The silence is there because a doorbell buffers what it receives for about a second, and throws that buffer away when the call ends. go2rtc ends the call one second after the last sound. Without the silence, a short greeting lost most of itself and came out as hiss.
+The silence is there because a doorbell buffers what it receives for about a second, and throws that buffer away when the call ends. Without it, a short greeting lost most of itself and came out as hiss.
 
-Who's There gives the speaker its own go2rtc stream, so it does not touch the one Home Assistant uses for viewing the camera.
-
-The stream is added to go2rtc's memory only, so the camera's login is not written to go2rtc's configuration file.
+It is tested on a Reolink doorbell. If it does not work on yours, [open an issue](https://github.com/jkaberg/hass-whosthere/issues) with the error message.
