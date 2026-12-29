@@ -47,7 +47,7 @@ from .const import (
 )
 from .decision import Rules
 from .door import DoorAlbum, DoorSettings
-from .immich import ImmichML
+from .immich import ImmichAuthError, ImmichML
 from .immich_api import ImmichAPI
 from .immich_db import ImmichDB, ImmichSchemaError
 from .recognition import EmbeddingRecognizer, Recognizer
@@ -128,6 +128,7 @@ class Backend:
         self.signal = SIGNAL_GALLERY.format(entry.entry_id)
         self.recognizer: Recognizer = _FACTORIES[self.kind](hass, entry, self._notify)
         self._unsubs: list[Callable] = []
+        self._unsub_refresh: Callable | None = None
         self._tasks: set[asyncio.Task] = set()  # cancelled on stop
         self.door: DoorAlbum | None = None
         if self.kind == BACKEND_IMMICH and entry.data.get(CONF_DOOR):
@@ -142,10 +143,11 @@ class Backend:
 
     async def async_start(self) -> None:
         await self.recognizer.load()
-        self._spawn(self.async_refresh(), "face library")
-        self._unsubs.append(
-            async_track_time_interval(self.hass, self._tick_refresh, timedelta(minutes=REFRESH_MINUTES))
+        # before the first refresh, which stops it when the login is refused
+        self._unsub_refresh = async_track_time_interval(
+            self.hass, self._tick_refresh, timedelta(minutes=REFRESH_MINUTES)
         )
+        self._spawn(self.async_refresh(), "face library")
         ir.async_delete_issue(self.hass, DOMAIN, f"door_auth_{self.entry.entry_id}")
         if self.door:
             door = self.door
@@ -172,7 +174,13 @@ class Backend:
         task.add_done_callback(self._tasks.discard)
         return task
 
+    def _stop_refreshing(self) -> None:
+        if self._unsub_refresh:
+            self._unsub_refresh()
+            self._unsub_refresh = None
+
     def stop(self) -> None:
+        self._stop_refreshing()
         for task in list(self._tasks):
             task.cancel()
         for unsub in self._unsubs:
@@ -183,6 +191,11 @@ class Backend:
 
     async def async_refresh(self, force: bool = False) -> None:
         await self.recognizer.refresh(force)
+        if isinstance(self.recognizer.last_exception, ImmichAuthError):
+            # the same login would be refused every time: ask for a new one,
+            # which reloads the entry. Recognition goes on with the last copy.
+            self._stop_refreshing()
+            self.entry.async_start_reauth(self.hass)
         self._schema_issue()
 
     def _schema_issue(self) -> None:

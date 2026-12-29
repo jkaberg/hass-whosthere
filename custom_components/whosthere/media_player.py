@@ -24,13 +24,14 @@ from homeassistant.components.media_player import (
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import WhosThereConfigEntry
 from .const import DOMAIN
 from .engine import Engine
 from .entity import WhosThereEntity
-from .talk import Talkback, TalkError, go2rtc_api, register_view
+from .talk import Talkback, TalkError, is_web_url, register_view
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,10 +47,28 @@ async def async_setup_entry(
     if any(e.speaker for e in entry.runtime_data.engines.values()):
         register_view(hass)
     for engine in entry.runtime_data.engines.values():
+        _server_issue(hass, engine)
         if engine.speaker:
             add([Speaker(engine)], config_subentry_id=engine.id)
         elif old := reg.async_get_entity_id("media_player", DOMAIN, f"{engine.id}_{KEY}"):
             reg.async_remove(old)  # the option was turned off
+
+
+def _server_issue(hass: HomeAssistant, engine: Engine) -> None:
+    """A speaker set up before 0.2.0 has no go2rtc server yet: ask for one."""
+    issue = f"speaker_server_{engine.id}"
+    if engine.speaker and engine.go2rtc is None:
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            issue,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="speaker_server",
+            translation_placeholders={"camera": engine.camera},
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, issue)
 
 
 class Speaker(WhosThereEntity, MediaPlayerEntity):
@@ -65,12 +84,12 @@ class Speaker(WhosThereEntity, MediaPlayerEntity):
 
     def __init__(self, engine: Engine) -> None:
         super().__init__(engine, KEY)
-        self.talk = Talkback(engine.hass, engine.camera, f"{DOMAIN}_{engine.id}_speaker")
+        self.talk = Talkback(engine.hass, engine.camera, f"{DOMAIN}_{engine.id}_speaker", engine.go2rtc)
         self._watch: asyncio.Task | None = None
 
     @property
     def available(self) -> bool:
-        return go2rtc_api(self.hass) is not None
+        return self.talk.server is not None
 
     async def async_will_remove_from_hass(self) -> None:
         self._stop_watching()
@@ -91,6 +110,8 @@ class Speaker(WhosThereEntity, MediaPlayerEntity):
             media_id = item.url
         # go2rtc fetches it, so a Home Assistant path becomes a signed full URL
         url = async_process_play_media_url(self.hass, media_id)
+        if not is_web_url(url):  # any other scheme comes back unchanged
+            raise _error(TalkError("speaker_bad_url"))
         self._stop_watching()
         try:
             await self.talk.play(url)

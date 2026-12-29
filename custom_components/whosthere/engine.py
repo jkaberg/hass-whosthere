@@ -58,6 +58,7 @@ from .door import KIND_UNDECIDED, KIND_UNKNOWN, DoorFace, Shot
 from .imaging import crop_face
 from .models import BackendError, face_size
 from .stream import Frame
+from .talk import Go2rtc
 from .triggers import ROLE_VISIT, ROLE_WARMUP, TriggerWatcher, is_pulse
 
 _LOGGER = logging.getLogger(__name__)
@@ -167,6 +168,7 @@ class Engine:
         self.min_face_score = float(o[CONF_MIN_FACE_SCORE])
         self.door = backend.door if o[CONF_DOOR_UPLOAD] else None
         self.speaker = bool(o[CONF_SPEAKER])
+        self.go2rtc = Go2rtc.from_options(o)
         self.enabled = True
         self.visit: Visit | None = None
         self.last_image: bytes | None = None

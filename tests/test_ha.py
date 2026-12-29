@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+from pathlib import Path
+import re
 from unittest.mock import AsyncMock, patch
 
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigSubentryData
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 import numpy as np
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.whosthere import config_flow
 from custom_components.whosthere.const import (
@@ -728,4 +732,75 @@ async def test_diagnostics_redact_secrets_and_cover_each_camera(hass: HomeAssist
     assert d["library"]["people"] == 1
     (cam,) = d["cameras"].values()
     assert cam["recognizing"] is False and {"stream", "history", "rules"} <= cam.keys()
+    assert d["entry"][CONF_OWNER] == "**REDACTED**"
+
+    (engine,) = entry.runtime_data.engines.values()
+    engine.history.extend({"recognized": names} for names in (["Anna"], ["Bo", "Anna"], []))
+    d = await async_get_config_entry_diagnostics(hass, entry)
+    (cam,) = d["cameras"].values()
+    assert [v["recognized"] for v in cam["history"]] == [["person_1"], ["person_2", "person_1"], []]
+    assert "Anna" not in str(d) and engine.history[0]["recognized"] == ["Anna"]
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_refused_login_stops_the_timer_and_asks_for_a_new_one(hass: HomeAssistant, library) -> None:
+    entry = entry_with_camera()
+    entry.add_to_hass(hass)
+    refused = AsyncMock(side_effect=ImmichAuthError("database login"))
+    with patch(f"{DB}.revision", refused):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=16))
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert refused.call_count == 1
+        (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+        assert flow["step_id"] == "reauth_confirm" and flow["context"]["source"] == "reauth"
+        login = {CONF_DB_USER: "ro", CONF_DB_PASSWORD: "new"}
+        with patch(f"{DB}.probe", refused):
+            r = await hass.config_entries.flow.async_configure(flow["flow_id"], login)
+        assert r["errors"] == {"base": "invalid_auth"}
+    works = AsyncMock(return_value="r2")
+    with patch(f"{DB}.probe", AsyncMock()), patch(f"{DB}.revision", works):
+        r = await hass.config_entries.flow.async_configure(flow["flow_id"], login)
+        assert r["type"] is FlowResultType.ABORT and r["reason"] == "reauth_successful"
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entry.data[CONF_DB_PASSWORD] == "new" and entry.data[CONF_OWNER] == "u1"
+        assert works.call_count == 1  # reloaded once
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=6))
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert works.call_count == 2  # and the timer runs again
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_benchmark_is_for_administrators(hass: HomeAssistant, hass_read_only_user) -> None:
+    from custom_components.whosthere import bench
+
+    bench.async_register(hass)
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN,
+            "benchmark",
+            {},
+            blocking=True,
+            return_response=True,
+            context=Context(user_id=hass_read_only_user.id),
+        )
+    r = await hass.services.async_call(DOMAIN, "benchmark", {"runs": 1}, blocking=True, return_response=True)
+    assert r == {"error": "no camera configured"}
+
+
+def test_documented_grants_cover_every_table_the_queries_read() -> None:
+    from custom_components.whosthere import immich_db
+
+    sql = " ".join(v for k, v in vars(immich_db).items() if k.isupper() and isinstance(v, str))
+    tables = set(re.findall(r'\b(?:from|join) "?([a-z_]+)', sql)) - {"faces", "lit", "ranked"}
+    assert {"asset_metadata", "user"} <= tables
+    root = Path(immich_db.__file__).parent
+    grant = re.search(r"GRANT SELECT ON(.*?)TO", (root.parents[1] / "README.md").read_text(), re.S)[1]
+    texts = [grant]
+    for f in ("strings.json", "translations/en.json"):
+        texts += re.findall(r"SELECT on (.*?)\.\"", (root / f).read_text())
+    assert len(texts) == 7
+    for text in texts:
+        assert set(re.findall(r"[a-z_]{4,}", text)) - {"and"} == tables

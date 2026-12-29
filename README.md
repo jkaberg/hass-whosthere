@@ -1,7 +1,7 @@
 ![Who's There](https://raw.githubusercontent.com/jkaberg/hass-whosthere/main/docs/images/brand/logo.png#gh-light-mode-only)
 ![Who's There](https://raw.githubusercontent.com/jkaberg/hass-whosthere/main/docs/images/brand/dark_logo.png#gh-dark-mode-only)
 
-[![HACS: custom](https://img.shields.io/badge/HACS-custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories/)
+[![Home Assistant Marketplace](https://img.shields.io/badge/Home%20Assistant-Marketplace-18BCF2.svg)](https://www.home-assistant.io/integrations/marketplace/)
 [![Home Assistant 2026.1 or newer](https://img.shields.io/badge/Home%20Assistant-2026.1%2B-18BCF2.svg)](https://www.home-assistant.io/)
 [![Immich 3.x](https://img.shields.io/badge/Immich-3.x-4250AF.svg)](https://immich.app)
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/jkaberg)
@@ -26,7 +26,7 @@ Who's There tells Home Assistant who is in front of a camera. It recognises the 
   ```sql
   CREATE ROLE whosthere LOGIN PASSWORD '...';
   GRANT SELECT ON person, person_group, asset_face, face_search, asset,
-    "user", system_metadata, asset_face_audit, person_audit TO whosthere;
+    "user", system_metadata, asset_metadata, asset_face_audit, person_audit TO whosthere;
   ```
 
 - A camera with an RTSP stream.
@@ -43,14 +43,16 @@ Recommended settings on Immich machine learning:
 
 ## Installation
 
-### HACS
+### Marketplace
 
-[![Open your Home Assistant instance and open Who's There in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=jkaberg&repository=hass-whosthere&category=integration)
+[![Open your Home Assistant instance and open Who's There in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jkaberg&repository=hass-whosthere&category=integration)
 
-1. Select the button above. Or open **HACS**, open the menu at the top right, and select **Custom repositories**.
-2. If HACS asks, add `https://github.com/jkaberg/hass-whosthere` as type **Integration**.
-3. Select **Who's There**, then **Download**.
-4. Restart Home Assistant.
+1. Select the button above. Or go to **Settings** > **Marketplace** and search for **Who's There**.
+2. If the Marketplace doesn't list it yet, select **Add from link** and enter `https://github.com/jkaberg/hass-whosthere`.
+3. Select **Install**.
+4. Restart Home Assistant if a repair asks for it.
+
+The [Marketplace](https://www.home-assistant.io/integrations/marketplace/) is built into Home Assistant 2026.11 and newer. On an older version, use its predecessor [HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=jkaberg&repository=hass-whosthere&category=integration).
 
 ### Manual
 
@@ -77,7 +79,7 @@ Who's There copies the newest 40 usable faces of each named person. This takes a
 3. Keep **Response** on **Instant**. Recognition then starts within a tenth of a second, for about 2 % of one CPU core. Pick another option only to save camera bandwidth.
 4. Walk up to the camera and watch `sensor.<camera>_people_in_view`. `event.<camera>_face_recognition` shows the distance and margin of each result. Change the thresholds under **Reconfigure** on the camera. [docs/tuning.md](docs/tuning.md) explains them.
 
-A camera with two-way audio, such as a Reolink doorbell, also offers **Speaker for messages**. It adds a media player for greetings and other messages on the camera's speaker. See [docs/speaker.md](docs/speaker.md).
+A camera with two-way audio, such as a Reolink doorbell, also offers **Speaker for messages**. It adds a media player for greetings and other messages on the camera's speaker, and needs a go2rtc server. See [docs/speaker.md](docs/speaker.md).
 
 ## Entities
 
@@ -152,7 +154,7 @@ logger:
 
 ### Issues
 
-Report bugs and feature requests under [Issues](https://github.com/jkaberg/hass-whosthere/issues). Include a debug log and the diagnostics (**Download diagnostics** in the entry's ⋮ menu). The diagnostics show what the camera saw during the last visits.
+Report bugs and feature requests under [Issues](https://github.com/jkaberg/hass-whosthere/issues). Include a debug log and the diagnostics (**Download diagnostics** in the entry's ⋮ menu). The diagnostics show what happened during the last visits. Names are replaced with `person_1`, `person_2` and so on, and logins are left out. A debug log does contain names, so check it before you post it.
 
 Who's There is a spare-time project. Pull requests are the best way to help. Run the checks with:
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 from typing import Any
 
 from homeassistant.config_entries import (
@@ -42,6 +42,9 @@ from .const import (
     CONF_DOOR_KINDS,
     CONF_DOOR_UPLOAD,
     CONF_FPS,
+    CONF_GO2RTC_PASSWORD,
+    CONF_GO2RTC_URL,
+    CONF_GO2RTC_USER,
     CONF_KEEP_DAYS,
     CONF_MAX_DISTANCE,
     CONF_MIN_FACE_PX,
@@ -67,7 +70,7 @@ from .door import IMAGE_CROP, IMAGE_FRAME, KINDS_ALL, KINDS_UNDECIDED
 from .immich import ImmichAuthError, ImmichError, ImmichML
 from .immich_api import ImmichAPI
 from .immich_db import ImmichSchemaError, ImmichUser
-from .talk import can_speak
+from .talk import Go2rtc, has_two_way_audio
 from .triggers import TRIGGER_DOMAINS
 
 SERVER_DEFAULTS = {
@@ -292,6 +295,27 @@ class WhosThereConfigFlow(ConfigFlow, domain=DOMAIN):
         d = {**entry.data, **(user_input or {})}
         return self.async_show_form(step_id="reconfigure", data_schema=_server_schema(d), errors=errors)
 
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        """The database refused the login."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input: dict | None = None) -> ConfigFlowResult:
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            data = {**entry.data, **user_input}
+            try:
+                await immich_db(data).probe()
+            except ImmichError as e:
+                errors["base"] = _error(e)
+            else:
+                return self._update_and_abort(entry, data, "reauth_successful")
+        user = (user_input or entry.data)[CONF_DB_USER]
+        schema = vol.Schema(
+            {vol.Required(CONF_DB_USER, default=user): str, vol.Required(CONF_DB_PASSWORD): _password()}
+        )
+        return self.async_show_form(step_id="reauth_confirm", data_schema=schema, errors=errors)
+
     async def async_step_door(self, user_input: dict | None = None) -> ConfigFlowResult:
         """Optional: collect the faces the camera could not name in an Immich album."""
         return self.async_show_menu(step_id="door", menu_options=["door_settings", "door_off"])
@@ -336,8 +360,17 @@ class WhosThereConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def _finish(self, data: dict) -> ConfigFlowResult:
         if self.source == SOURCE_RECONFIGURE:
-            return self.async_update_reload_and_abort(self._get_reconfigure_entry(), data=data)
+            return self._update_and_abort(self._get_reconfigure_entry(), data, "reconfigure_successful")
         return self.async_create_entry(title=self._title, data=data)
+
+    def _update_and_abort(self, entry: ConfigEntry, data: dict, reason: str) -> ConfigFlowResult:
+        """Save and reload once. A loaded entry reloads itself when its data
+        changes (its update listener); only the other cases need asking."""
+        listening = bool(entry.update_listeners)
+        changed = self.hass.config_entries.async_update_entry(entry, data=data)
+        if not (changed and listening):
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        return self.async_abort(reason=reason)
 
 
 def _num(lo: float, hi: float, step: float) -> selector.NumberSelector:
@@ -423,6 +456,8 @@ def suggest_camera(hass, cameras: list[str]) -> str | None:
 class CameraFlow(ConfigSubentryFlow):
     """Add or change one camera."""
 
+    _data: dict[str, Any]  # the camera's options, while the speaker step is open
+
     def _defaults(self) -> dict:
         entry = self._get_entry()
         rt = getattr(entry, "runtime_data", None)
@@ -468,12 +503,10 @@ class CameraFlow(ConfigSubentryFlow):
     async def async_step_triggers(self, user_input: dict | None = None) -> SubentryFlowResult:
         camera = self._camera
         if user_input is not None:
-            return self.async_create_entry(
-                title=self._title(camera), data={CONF_CAMERA: camera, **user_input}, unique_id=camera
-            )
+            return await self._speaker_or_save({CONF_CAMERA: camera, **user_input})
         triggers, warm = suggest_triggers(self.hass, camera)
         d = {**self._defaults(), CONF_TRIGGERS: triggers, CONF_WARMUP: warm}
-        speaker = can_speak(self.hass, camera)
+        speaker = has_two_way_audio(self.hass, camera)
         schema = _camera_schema(d, tuning=False, door=self._door_on(), speaker=speaker).schema
         schema = vol.Schema({k: v for k, v in schema.items() if str(k) != CONF_CAMERA})
         return self.async_show_form(
@@ -498,15 +531,43 @@ class CameraFlow(ConfigSubentryFlow):
                     for k, v in user_input.items()
                     if k not in defaults or k == CONF_STREAM_MODE or v != defaults[k]
                 }
-                return self.async_update_and_abort(
-                    self._get_entry(),
-                    sub,
-                    data=user_input,
-                    title=self._title(user_input[CONF_CAMERA]),
-                    unique_id=user_input[CONF_CAMERA],
-                )
+                return await self._speaker_or_save(user_input)
         d = {**self._defaults(), **sub.data, **(user_input or {})}
         # offered for a camera with two-way audio; kept visible once on, so it can be turned off
-        speaker = bool(d[CONF_SPEAKER]) or can_speak(self.hass, d[CONF_CAMERA])
+        speaker = bool(d[CONF_SPEAKER]) or has_two_way_audio(self.hass, d[CONF_CAMERA])
         schema = _camera_schema(d, tuning=True, door=self._door_on(), speaker=speaker)
         return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)
+
+    async def _speaker_or_save(self, data: dict) -> SubentryFlowResult:
+        """The speaker needs a go2rtc server; without the speaker, that is all."""
+        self._data = data
+        return await self.async_step_speaker() if data.get(CONF_SPEAKER) else self._save(data)
+
+    async def async_step_speaker(self, user_input: dict | None = None) -> SubentryFlowResult:
+        """The go2rtc server that sends messages to the camera's speaker."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            server = Go2rtc.from_options(user_input)
+            error = await server.check(self.hass) if server else "go2rtc_url"
+            if error is None:
+                return self._save({**self._data, **user_input})
+            errors["base"] = error
+        saved = self._get_reconfigure_subentry().data if self.source == SOURCE_RECONFIGURE else {}
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_GO2RTC_URL): str,
+                vol.Optional(CONF_GO2RTC_USER): str,
+                vol.Optional(CONF_GO2RTC_PASSWORD): _password(),
+            }
+        )
+        schema = self.add_suggested_values_to_schema(schema, saved if user_input is None else user_input)
+        return self.async_show_form(step_id="speaker", data_schema=schema, errors=errors)
+
+    def _save(self, data: dict) -> SubentryFlowResult:
+        camera = data[CONF_CAMERA]
+        title = self._title(camera)
+        if self.source == SOURCE_RECONFIGURE:
+            return self.async_update_and_abort(
+                self._get_entry(), self._get_reconfigure_subentry(), data=data, title=title, unique_id=camera
+            )
+        return self.async_create_entry(title=title, data=data, unique_id=camera)

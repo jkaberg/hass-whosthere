@@ -29,8 +29,8 @@ Not measured: the camera's own delay from light to RTSP frame.
 ## Measuring
 
 The `whosthere.benchmark` service (`bench.py`) measures the stream and Immich
-steps on your own camera. It is only registered when Who's There loads with
-debug logging on: enable debug logging, then reload the entry. Figures below
+steps on your own camera. Only administrators can call it, and it is only
+registered when Who's There loads with debug logging on: enable debug logging, then reload the entry. Figures below
 are 3 runs per row unless noted.
 
 ## Stream

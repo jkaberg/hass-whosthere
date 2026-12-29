@@ -24,7 +24,7 @@
               "db_name": "Database name"
             },
             "data_description": {
-              "db_user": "Read access is enough: SELECT on person, person_group, asset_face, face_search, asset, \"user\", system_metadata, asset_face_audit and person_audit."
+              "db_user": "Read access is enough: SELECT on person, person_group, asset_face, face_search, asset, \"user\", system_metadata, asset_metadata, asset_face_audit and person_audit."
             }
           }
         }
@@ -58,7 +58,7 @@
               "db_name": "Database name"
             },
             "data_description": {
-              "db_user": "Read access is enough: SELECT on person, person_group, asset_face, face_search, asset, \"user\", system_metadata, asset_face_audit and person_audit."
+              "db_user": "Read access is enough: SELECT on person, person_group, asset_face, face_search, asset, \"user\", system_metadata, asset_metadata, asset_face_audit and person_audit."
             }
           }
         }
@@ -103,6 +103,18 @@
             }
           }
         }
+      },
+      "reauth_confirm": {
+        "title": "Database login",
+        "description": "Immich's database refused the login. Recognition continues with the last copy of the library until you enter a working one.",
+        "data": {
+          "db_user": "Database user",
+          "db_password": "Database password"
+        },
+        "data_description": {
+          "db_user": "Read access is enough: SELECT on person, person_group, asset_face, face_search, asset, \"user\", system_metadata, asset_metadata, asset_face_audit and person_audit.",
+          "db_password": "For Immich's own user, DB_PASSWORD in Immich's .env file."
+        }
       }
     },
     "error": {
@@ -120,7 +132,8 @@
     },
     "abort": {
       "already_configured": "This Immich user's library is already set up.",
-      "reconfigure_successful": "Saved."
+      "reconfigure_successful": "Saved.",
+      "reauth_successful": "Saved."
     }
   },
   "config_subentries": {
@@ -194,10 +207,26 @@
             "stream_mode": "Instant keeps the stream connected so recognition starts within about 0.1 s.",
             "speaker": "Adds a media player that plays recordings and text-to-speech on the camera's speaker, over its two-way audio. Offered for cameras with two-way audio."
           }
+        },
+        "speaker": {
+          "title": "Speaker",
+          "description": "Messages reach the camera's speaker through a go2rtc server. It must be able to reach the camera and Home Assistant, and have ffmpeg installed.",
+          "data": {
+            "go2rtc_url": "go2rtc URL",
+            "go2rtc_username": "Username",
+            "go2rtc_password": "Password"
+          },
+          "data_description": {
+            "go2rtc_url": "For example http://192.168.1.10:1984.",
+            "go2rtc_username": "Leave empty if go2rtc has no login."
+          }
         }
       },
       "error": {
-        "camera_taken": "This camera is already set up."
+        "camera_taken": "This camera is already set up.",
+        "go2rtc_url": "Enter a full address that starts with http:// or https://.",
+        "go2rtc_auth": "go2rtc refused the username or password.",
+        "go2rtc_unreachable": "No go2rtc answers at this address."
       },
       "abort": {
         "reconfigure_successful": "Saved.",
@@ -285,6 +314,10 @@
     "door_auth": {
       "title": "Who's There cannot upload to Immich",
       "description": "The door album is paused: Immich refused the API key ({error}). Recognition is not affected. Give the key the permissions listed in the setup, then reconfigure the entry."
+    },
+    "speaker_server": {
+      "title": "The speaker needs a go2rtc server",
+      "description": "The speaker of {camera} no longer uses Home Assistant's built-in go2rtc. Open the Who's There entry, select Reconfigure on the camera, and enter the address of a go2rtc server. Recognition is not affected."
     }
   },
   "services": {
@@ -311,23 +344,25 @@
         "deep": {
           "name": "Deep",
           "description": "Time each stage of a stream start separately (connect, first packet, keyframe, decode)."
-        },
-        "reolink_enc": {
-          "name": "Reolink encoder settings",
-          "description": "Instead of the benchmark: try these Reolink encoder settings on the first camera and save the timings."
         }
       }
     }
   },
   "exceptions": {
     "speaker_no_go2rtc": {
-      "message": "The speaker needs the go2rtc integration, which is part of the default configuration."
+      "message": "No go2rtc server is set for the speaker. Reconfigure the camera to add one."
     },
     "speaker_no_rtsp": {
       "message": "The camera gives no RTSP stream, so its two-way audio cannot be reached. Reolink: set the protocol to RTSP in the integration's options."
     },
     "speaker_failed": {
       "message": "The camera's speaker did not play: {error}"
+    },
+    "speaker_auth": {
+      "message": "go2rtc refused the username or password. Reconfigure the camera to change them."
+    },
+    "speaker_bad_url": {
+      "message": "The speaker only plays media from http and https addresses, and from Home Assistant's own media."
     }
   }
 }

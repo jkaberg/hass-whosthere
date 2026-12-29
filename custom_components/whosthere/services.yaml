@@ -21,6 +21,3 @@ benchmark:
       default: false
       selector:
         boolean:
-    reolink_enc:
-      selector:
-        object:

@@ -6,21 +6,36 @@ It is off by default. Who's There offers it only for a camera that supports two-
 
 ## Requirements
 
-- Home Assistant 2026.11 or newer, with the go2rtc integration. go2rtc is part of the default configuration.
+- Home Assistant 2026.11 or newer.
+- A [go2rtc](https://github.com/AlexxIT/go2rtc) server whose API Who's There can reach, with ffmpeg next to it (the official Docker image has it). go2rtc must be able to reach the camera and Home Assistant. See [Which go2rtc](#which-go2rtc).
 - A camera whose integration reports two-way audio. Reolink does this when the integration's protocol is RTSP (**Settings** > **Devices & services** > **Reolink** > **Configure** > **Protocol**).
 - The Labs preview for two-way audio is not needed. It only adds the talk button to the camera's dashboard view.
 
 ## Turn it on
 
 1. Open the Who's There entry and select **Reconfigure** on the camera. A new camera gets the same option while you add it.
-2. Turn on **Speaker for messages**, and save.
-3. `media_player.<camera>_speaker` appears on the camera's device.
+2. Turn on **Speaker for messages**, and submit.
+3. Enter the URL of the go2rtc server, eg `http://192.168.1.10:1984`, and its username and password if it has them.
+4. `media_player.<camera>_speaker` appears on the camera's device.
 
 Turn the option off and the media player is removed again.
 
+## Which go2rtc
+
+Any go2rtc server works, for example one you already run for other cameras. Home Assistant's own go2rtc is private by default. To use that one, open its API in `configuration.yaml` and restart Home Assistant:
+
+```yaml
+go2rtc:
+  debug_ui: true
+  username: whosthere
+  password: choose-a-password
+```
+
+Then enter `http://localhost:11984` with that username and password. This also opens go2rtc's web page on port 11984 to your network, behind the same login.
+
 ## Use it
 
-Anything that plays on a media player works: `tts.speak`, `media_player.play_media` with a file from **Media**, or an http(s) URL.
+It plays `tts.speak`, `media_player.play_media` with a file from **Media**, and http(s) URLs. Anything else, such as `file://`, is refused.
 
 ```yaml
 action: tts.speak
@@ -97,4 +112,4 @@ The silence is there because a doorbell buffers what it receives for about a sec
 
 Who's There gives the speaker its own go2rtc stream, so it does not touch the one Home Assistant uses for viewing the camera.
 
-Who's There reaches go2rtc through the go2rtc integration's internal settings, since Home Assistant runs go2rtc on a private socket. A Home Assistant update that changes those settings makes the media player unavailable until Who's There is updated. Recognition keeps working.
+The stream is added to go2rtc's memory only, so the camera's login is not written to go2rtc's configuration file.
