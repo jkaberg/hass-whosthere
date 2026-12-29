@@ -12,6 +12,7 @@ import asyncio
 from dataclasses import dataclass
 import ssl
 
+import asyncpg
 import numpy as np
 
 from .immich import DEFAULT_MODEL, ImmichAuthError, ImmichError
@@ -151,8 +152,6 @@ class ImmichDB:
         """Like libpq's sslmode=prefer: TLS without verification when the server
         offers it, plain otherwise. asyncpg's own 'prefer' loads certificate
         files inside the event loop, so the context is built in a thread."""
-        import asyncpg
-
         if self._ssl is None:
             ctx = await asyncio.to_thread(_prefer_context)
             try:
@@ -167,8 +166,6 @@ class ImmichDB:
         return await asyncpg.connect(**self._dsn, ssl=self._ssl, timeout=CONNECT_TIMEOUT)
 
     async def _run(self, fn):
-        import asyncpg
-
         try:
             conn = await self._connect()
         except (asyncpg.InvalidPasswordError, asyncpg.InvalidAuthorizationSpecificationError) as e:

@@ -18,6 +18,9 @@ from urllib.parse import quote, urlsplit
 import av
 from homeassistant.components.camera import async_get_image, async_get_stream_source
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.service import async_register_admin_service
+import voluptuous as vol
 
 from .const import DOMAIN
 
@@ -27,6 +30,16 @@ VARIANTS: dict[str, dict[str, str]] = {
     "small_probe": {**BASE, "probesize": "32768", "analyzeduration": "0"},
     "tiny_probe": {**BASE, "probesize": "4096", "analyzeduration": "0", "fpsprobesize": "0"},
 }
+
+SCHEMA = vol.Schema(
+    {
+        vol.Optional("runs"): vol.All(vol.Coerce(int), vol.Range(min=1, max=10)),
+        vol.Optional("variants"): vol.All(cv.ensure_list, [vol.In(VARIANTS)]),
+        vol.Optional("sub"): cv.boolean,
+        vol.Optional("flv"): cv.boolean,
+        vol.Optional("deep"): cv.boolean,
+    }
+)
 
 
 def _engine(entry):
@@ -292,16 +305,13 @@ def async_register(hass: HomeAssistant) -> None:
         return
 
     async def handle(call: ServiceCall) -> dict:
-        if "reolink_enc" in call.data:
-            engine = _engine(hass.config_entries.async_loaded_entries(DOMAIN)[0])
-            res = await _reolink_enc(hass, engine.camera, call.data["reolink_enc"] or {})
-            await hass.async_add_executor_job(_save, hass.config.path(".storage", f"{DOMAIN}_reolink_enc.json"), res)
-            return res
         if call.data.get("deep"):
             return await _run2(hass, call)
         return await _run(hass, call)
 
-    hass.services.async_register(DOMAIN, "benchmark", handle, supports_response=SupportsResponse.ONLY)
+    async_register_admin_service(
+        hass, DOMAIN, "benchmark", handle, schema=SCHEMA, supports_response=SupportsResponse.ONLY
+    )
 
 
 # ---- round 2: where the time goes -------------------------------------------
@@ -451,33 +461,4 @@ async def _run2(hass: HomeAssistant, call: ServiceCall) -> dict:
     res["cpu_sub"] = await hass.async_add_executor_job(safe, _cpu, url.replace("main", "sub"), opt)
     path = hass.config.path(".storage", f"{DOMAIN}_benchmark2.json")
     await hass.async_add_executor_job(_save, path, res)
-    return res
-
-
-# ---- Reolink encoder settings (I-frame interval) ----------------------------
-
-
-async def _reolink_enc(hass: HomeAssistant, camera: str, change: dict) -> dict:
-    """Read, and optionally change, the camera's encoder settings through the
-    Reolink integration's own connection. `change`: {"mainStream": {"gop": 1}}."""
-    import copy
-
-    from homeassistant.helpers import entity_registry as er
-
-    ent = er.async_get(hass).async_get(camera)
-    if ent is None or ent.platform != "reolink":
-        return {"error": f"{camera} is not a Reolink camera"}
-    entry = hass.config_entries.async_get_entry(ent.config_entry_id)
-    api = entry.runtime_data.host.api
-    channel = int(ent.unique_id.split("_")[1])
-    await api.get_state(cmd="GetEnc")
-    before = copy.deepcopy(api._enc_settings[channel])
-    res = {"channel": channel, "before": before}
-    if change:
-        enc = copy.deepcopy(before)
-        for stream, vals in change.items():
-            enc[stream].update(vals)
-        await api.send_setting([{"cmd": "SetEnc", "action": 0, "param": {"Enc": enc}}])
-        await api.get_state(cmd="GetEnc")
-        res["after"] = api._enc_settings[channel]
     return res
