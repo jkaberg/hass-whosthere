@@ -1,11 +1,19 @@
-"""The camera's speaker: go2rtc calls, the media player, and the camera option."""
+"""The camera's speaker: the RTSP session, the media player, and the camera option."""
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import contextlib
+import hashlib
+from itertools import pairwise
 import re
 import shutil
+import struct
+import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
+from urllib.parse import quote
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -14,110 +22,118 @@ from homeassistant.config_entries import ConfigSubentryData
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers import issue_registry as ir
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.whosthere import media_player as mp
-from custom_components.whosthere.const import (
-    CONF_CAMERA,
-    CONF_GO2RTC_PASSWORD,
-    CONF_GO2RTC_URL,
-    CONF_GO2RTC_USER,
-    CONF_SPEAKER,
-    CONF_TRIGGERS,
-    DOMAIN,
-)
-from custom_components.whosthere.talk import (
-    CLIPS,
-    PAD_S,
-    ClipView,
-    Go2rtc,
-    Talkback,
-    TalkError,
-    has_two_way_audio,
-    render,
-)
+from custom_components.whosthere.backchannel import TalkError, Track, find_track
+from custom_components.whosthere.const import CONF_CAMERA, CONF_SPEAKER, CONF_TRIGGERS, DOMAIN
+from custom_components.whosthere.talk import PAD_S, Talkback, has_two_way_audio, render
 from tests.test_ha import CAMERA, SERVER, library  # noqa: F401  (fixture)
 
-SERVER_URL = "http://localhost:11984/"
-GO2RTC = {CONF_GO2RTC_URL: SERVER_URL, CONF_GO2RTC_USER: "u", CONF_GO2RTC_PASSWORD: "p"}
-RTSP = "rtsp://u:p@10.0.0.2:554/Preview_01_main"
+USER, PASSWORD = "admin", "p@ss word"
 SOURCE = "custom_components.whosthere.talk.async_get_stream_source"
-WAV = b"RIFF" + bytes(100)
-CLIP_SRC = re.compile(r"ffmpeg:http://ha:8123/api/whosthere/speaker/([A-Za-z0-9_-]{20,})\.wav#audio=auto#input=file")
+RENDER = "custom_components.whosthere.talk.render"
+AUDIO = bytes(range(256)) * 5  # 0.16 s at 8 kHz
+SDP = """v=0
+m=video 0 RTP/AVP 96
+a=rtpmap:96 H264/90000
+a=recvonly
+a=control:track1
+m=audio 0 RTP/AVP 97
+a=rtpmap:97 MPEG4-GENERIC/16000
+a=recvonly
+a=control:track2
+m=audio 0 RTP/AVP 0
+a=control:track3
+a=rtpmap:0 PCMU/8000
+a=sendonly
+"""
 
 
-class FakeGo2rtc:
-    """go2rtc's /api/streams as v1.9 answers it."""
+class FakeCamera:
+    """An RTSP camera with a speaker, answering as a Reolink doorbell does."""
 
     def __init__(self) -> None:
-        self.streams: dict[str, str] = {}
-        self.calls: list[tuple[str, dict]] = []
-        self.playing = False
-        self.fail: str | None = None
-        self.status: int | None = None  # answer everything with this
+        self.sdp = SDP
+        self.status: dict[str, int] = {}  # method: answer with this instead
+        self.requests: list[tuple[str, str]] = []
+        self.packets: list[bytes] = []
+        self.hang_up_after: int | None = None  # packets
+        self.auth = 'Digest realm="cam", nonce="abc"'
+        self.port = 0
 
-    def request(self, method, url, params=None, headers=None, timeout=None):
-        assert str(url) == "http://localhost:11984/api/streams"
-        if self.status or headers != {"Authorization": "Basic dTpw"}:  # u:p
-            return _Response(self.status or 401, "")
-        params = dict(params or {})
-        self.calls.append((method, params))
-        return _Response(*self._answer(method, params))
+    @property
+    def source(self) -> str:
+        return f"rtsp://{USER}:{quote(PASSWORD)}@127.0.0.1:{self.port}/Preview_01_main"
 
-    def _answer(self, method: str, p: dict) -> tuple[int, object]:
-        if method == "GET" and "src" not in p:
-            return 200, dict(self.streams)
-        if method == "GET":
-            if p["src"] not in self.streams:
-                return 404, ""
-            return 200, {"producers": [{"url": "rtsp://***@x"}] + ([{"id": 9}] if self.playing else [])}
-        if method == "PATCH":  # PUT would write the source to go2rtc.yaml
-            self.streams[p["name"]] = p["src"]
-            return 200, ""
-        if method == "POST":
-            if self.fail:
-                return 500, self.fail
-            self.playing = bool(p["src"])
-            return 200, {"producers": []}
-        self.streams.pop(p["src"], None)  # DELETE
-        return 200, ""
-
+    @property
     def methods(self) -> list[str]:
-        return [m for m, _ in self.calls]
+        return [m for m, _ in self.requests]
 
+    def _login_ok(self, method: str, url: str, header: str) -> bool:
+        if self.auth.startswith("Basic"):
+            return header == "Basic " + base64.b64encode(f"{USER}:{PASSWORD}".encode()).decode()
+        p = dict(re.findall(r'(\w+)="?([^",]+)"?', header))
 
-class _Response:
-    def __init__(self, status: int, body: object) -> None:
-        self.status = status
-        self.body = body
-        self.content_type = "application/json" if isinstance(body, dict) else "text/plain"
+        def h(t: str) -> str:
+            return hashlib.md5(t.encode()).hexdigest()
 
-    async def __aenter__(self):
-        return self
+        middle = f"abc:{p.get('nc')}:{p.get('cnonce')}:auth" if "qop" in self.auth else "abc"
+        return p.get("response") == h(f"{h(f'{USER}:cam:{PASSWORD}')}:{middle}:{h(f'{method}:{url}')}")
 
-    async def __aexit__(self, *exc):
-        return False
-
-    async def json(self):
-        return self.body
-
-    async def text(self):
-        return str(self.body)
+    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        with contextlib.suppress(asyncio.IncompleteReadError, ConnectionError):
+            while True:
+                if (first := await reader.readexactly(1)) == b"$":
+                    channel, size = struct.unpack("!BH", await reader.readexactly(3))
+                    assert channel == 4  # the one SETUP answered with
+                    self.packets.append(await reader.readexactly(size))
+                    if len(self.packets) == self.hang_up_after:
+                        break
+                    continue
+                lines = (first + await reader.readuntil(b"\r\n\r\n")).decode().strip().split("\r\n")
+                method, url, _ = lines[0].split()
+                head = dict(line.split(": ", 1) for line in lines[1:])
+                assert "@" not in url  # the login never goes in the request line
+                body, extra = "", ""
+                if not self._login_ok(method, url, head.get("Authorization", "")):
+                    status, extra = 401, f"WWW-Authenticate: {self.auth}\r\n"
+                else:
+                    self.requests.append((method, url))
+                    status = self.status.get(method, 200)
+                    if method == "DESCRIBE":
+                        assert head["Require"] == "www.onvif.org/ver20/backchannel"
+                        body = self.sdp
+                    elif method == "SETUP":
+                        extra = "Session: 77;timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved=4-5\r\n"
+                    else:
+                        assert head["Session"] == "77"
+                if method == "PLAY":  # media may come before the answer
+                    writer.write(b"$\x05\x00\x02hi")
+                writer.write(
+                    f"RTSP/1.0 {status} X\r\nCSeq: {head['CSeq']}\r\n{extra}"
+                    f"Content-Length: {len(body)}\r\n\r\n{body}".encode()
+                )
+        writer.close()
 
 
 @pytest.fixture
-def go2rtc(hass: HomeAssistant) -> FakeGo2rtc:
-    fake = FakeGo2rtc()
-    fake.render = AsyncMock(return_value=WAV)
-    with (
-        patch(SOURCE, AsyncMock(return_value=RTSP)),
-        patch("custom_components.whosthere.talk.render", fake.render),
-        patch("custom_components.whosthere.talk.async_get_clientsession", return_value=fake),
-        patch("custom_components.whosthere.talk.get_url", return_value="http://ha:8123"),
-    ):
+async def camera(hass: HomeAssistant, socket_enabled):
+    """The camera, with media that is rendered already."""
+    fake = FakeCamera()
+    server = await asyncio.start_server(fake.serve, "127.0.0.1", 0)
+    fake.port = server.sockets[0].getsockname()[1]
+    fake.render = AsyncMock(return_value=AUDIO)
+    with patch(SOURCE, AsyncMock(side_effect=lambda *_: fake.source)), patch(RENDER, fake.render):
         yield fake
+    server.close()
+
+
+async def until(condition) -> None:
+    async with asyncio.timeout(5):
+        while not condition():  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
 
 
 @pytest.fixture(autouse=True)
@@ -125,52 +141,116 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     yield
 
 
-# ------------------------------------------------------------------ go2rtc calls
+# ------------------------------------------------------------------ the RTSP session
 
 
-async def test_play_serves_a_padded_clip_and_lets_go2rtc_pick_the_codec(hass: HomeAssistant, go2rtc) -> None:
-    talk = Talkback(hass, "camera.door", "whosthere_s1_speaker", Go2rtc.from_options(GO2RTC))
-    await talk.play("http://ha:8123/api/tts_proxy/abc.mp3")
-    await talk.play("http://ha:8123/media/hei og hå.mp3")
-    assert go2rtc.streams == {"whosthere_s1_speaker": RTSP}
-    assert go2rtc.methods().count("PATCH") == 1
-    # Home Assistant renders the media itself and go2rtc gets a clip URL of ours,
-    # which has no spaces (go2rtc refuses them) and no `#`
-    assert [c.args[1] for c in go2rtc.render.call_args_list] == [
-        "http://ha:8123/api/tts_proxy/abc.mp3",
-        "http://ha:8123/media/hei og hå.mp3",
-    ]
-    posts = [p for m, p in go2rtc.calls if m == "POST"]
-    tokens = [CLIP_SRC.fullmatch(p["src"]).group(1) for p in posts]
-    assert {p["dst"] for p in posts} == {"whosthere_s1_speaker"}
-    assert len(set(tokens)) == 2 and all(hass.data[CLIPS][t][0] == WAV for t in tokens)
-    assert await talk.playing()
+@pytest.mark.parametrize(
+    "auth", ['Digest realm="cam", nonce="abc"', 'Digest realm="cam", nonce="abc", qop="auth"', 'Basic realm="cam"']
+)
+async def test_play_sends_the_clip_at_its_own_pace(hass: HomeAssistant, camera, auth: str) -> None:
+    camera.auth = auth
+    idle = Mock()
+    talk = Talkback(hass, "camera.door", idle)
+    start = time.monotonic()
+    assert await talk.play("http://ha/a.mp3")
+    assert not idle.called
+    await until(lambda: idle.called and "TEARDOWN" in camera.methods)
+    assert time.monotonic() - start >= len(AUDIO) / 8000
+    assert camera.methods == ["DESCRIBE", "SETUP", "PLAY", "TEARDOWN"]
+    assert camera.requests[1][1].endswith("/Preview_01_main/track3")
+    assert camera.render.call_args.args[2] == Track("track3", 0, "PCMU", 8000)
+    assert b"".join(p[12:] for p in camera.packets) == AUDIO
+    heads = [struct.unpack("!BBHII", p[:12]) for p in camera.packets]
+    assert [h[1] for h in heads] == [0x80] + [0] * (len(heads) - 1)  # marker first, then PCMU
+    assert {(b[2] - a[2]) & 0xFFFF for a, b in pairwise(heads)} == {1}
+    assert {(b[3] - a[3]) & 0xFFFFFFFF for a, b in pairwise(heads)} == {320}
+
+
+async def test_a_new_clip_or_stop_hangs_up(hass: HomeAssistant, camera) -> None:
+    camera.render.return_value = bytes(8000 * 60)
+    idle = Mock()
+    talk = Talkback(hass, "camera.door", idle)
+    assert await talk.play("http://ha/a.mp3")
+    assert await talk.play("http://ha/b.mp3")
+    assert idle.call_count == 1
     await talk.stop()
-    assert not await talk.playing()
+    assert idle.call_count == 2
+    await until(lambda: camera.methods.count("TEARDOWN") == 2)
+    await talk.stop()  # nothing playing, no error
 
 
-async def test_play_adds_the_stream_again_after_go2rtc_restarts(hass: HomeAssistant, go2rtc) -> None:
-    talk = Talkback(hass, "camera.door", "s", Go2rtc.from_options(GO2RTC))
-    await talk.play("http://ha/a.mp3")
-    go2rtc.streams.clear()  # go2rtc restarted with Home Assistant's own config
-    await talk.play("http://ha/a.mp3")
-    assert go2rtc.methods().count("PATCH") == 2
+async def test_stop_while_hanging_up_still_ends_idle(hass: HomeAssistant, camera) -> None:
+    hanging_up = asyncio.Event()
 
+    async def close(self) -> None:
+        hanging_up.set()
+        await asyncio.sleep(30)
 
-async def test_play_needs_rtsp_and_go2rtc(hass: HomeAssistant, go2rtc) -> None:
-    talk = Talkback(hass, "camera.door", "s", Go2rtc.from_options(GO2RTC))
-    with patch(SOURCE, AsyncMock(return_value="http://cam/flv")), pytest.raises(TalkError) as e:
+    idle = Mock()
+    talk = Talkback(hass, "camera.door", idle)
+    with patch("custom_components.whosthere.talk.Backchannel.close", close):
         await talk.play("http://ha/a.mp3")
-    assert e.value.key == "speaker_no_rtsp"
-    go2rtc.fail = "can't find consumer"
+        await hanging_up.wait()
+        await talk.stop()
+    assert idle.called
+
+
+async def test_a_call_that_is_overtaken_does_not_play(hass: HomeAssistant, camera) -> None:
+    async def slow(hass, url, track):
+        await asyncio.sleep(30 if url.endswith("a.mp3") else 0)
+        return AUDIO
+
+    camera.render.side_effect = slow
+    talk = Talkback(hass, "camera.door", Mock())
+    first = asyncio.create_task(talk.play("http://ha/a.mp3"))
+    await until(lambda: camera.render.called)
+    assert await talk.play("http://ha/b.mp3")
+    assert await first is False
+    assert camera.methods.count("PLAY") == 1
+    await talk.stop()
+
+
+@pytest.mark.parametrize(
+    ("change", "key"),
+    [
+        ({"sdp": SDP.replace("a=sendonly\n", "")}, "speaker_no_backchannel"),
+        ({"sdp": SDP.replace("AVP 0\n", "AVP 98\n").replace(":0 PCMU/8000", ":98 OPUS/48000")}, "speaker_codec"),
+        ({"status": {"DESCRIBE": 551}}, "speaker_no_backchannel"),
+        ({"status": {"PLAY": 453}}, "speaker_failed"),
+        ({"auth": 'Digest realm="other", nonce="abc"'}, "speaker_failed"),  # refuses the login
+        ({"port": 1}, "speaker_failed"),
+    ],
+)
+async def test_play_says_why_it_failed(hass: HomeAssistant, camera, change: dict, key: str) -> None:
+    for k, v in change.items():
+        setattr(camera, k, v)
+    idle = Mock()
     with pytest.raises(TalkError) as e:
-        await talk.play("http://ha/a.mp3")
-    assert (e.value.key, e.value.detail) == ("speaker_failed", "can't find consumer")
-    talk = Talkback(hass, "camera.door", "s", Go2rtc.from_options({}))
-    with pytest.raises(TalkError) as e:
-        await talk.play("http://ha/a.mp3")
-    assert e.value.key == "speaker_no_go2rtc"
-    await talk.remove()  # nothing to remove from, no error
+        await Talkback(hass, "camera.door", idle).play("http://ha/a.mp3")
+    assert e.value.key == key and PASSWORD not in str(e.value)
+    await until(lambda: idle.called)
+    assert not camera.packets
+
+
+async def test_play_needs_rtsp(hass: HomeAssistant, camera) -> None:
+    for source in ("http://cam/flv", None):
+        with patch(SOURCE, AsyncMock(return_value=source)), pytest.raises(TalkError) as e:
+            await Talkback(hass, "camera.door", Mock()).play("http://ha/a.mp3")
+        assert e.value.key == "speaker_no_rtsp"
+
+
+async def test_camera_that_hangs_up_ends_the_clip(hass: HomeAssistant, camera, caplog) -> None:
+    camera.hang_up_after = 2
+    camera.render.return_value = bytes(8000 * 60)
+    idle = Mock()
+    assert await Talkback(hass, "camera.door", idle).play("http://ha/a.mp3")
+    await until(lambda: idle.called)
+    assert "stopped early" in caplog.text
+
+
+def test_find_track() -> None:
+    # no rtpmap: payload type 8 is PCMA by definition
+    assert find_track("m=audio 0 RTP/AVP 8\r\na=sendonly\r\na=control:t\r\n") == Track("t", 8, "PCMA", 8000)
 
 
 async def test_has_two_way_audio(hass: HomeAssistant) -> None:
@@ -181,30 +261,17 @@ async def test_has_two_way_audio(hass: HomeAssistant) -> None:
     assert not has_two_way_audio(hass, "camera.door")
 
 
-async def test_server_check(hass: HomeAssistant, go2rtc) -> None:
-    server = Go2rtc.from_options(GO2RTC)
-    assert await server.check(hass) is None
-    assert "p" not in repr(server).split("username=")[1].replace("password", "")
-    assert await Go2rtc(SERVER_URL).check(hass) == "go2rtc_auth"
-    for url in ("localhost:1984", "file:///etc/passwd", "http://"):
-        assert await Go2rtc(url).check(hass) == "go2rtc_url"
-    go2rtc.status = 200  # a web page, not go2rtc
-    assert await server.check(hass) == "go2rtc_unreachable"
-    go2rtc.status = 502
-    assert await server.check(hass) == "go2rtc_unreachable"
-
-
 # ------------------------------------------------------------------ media player
 
 
-def entry_with_speaker(speaker: bool, server: dict = GO2RTC) -> MockConfigEntry:
+def entry_with_speaker(speaker: bool) -> MockConfigEntry:
     return MockConfigEntry(
         domain=DOMAIN,
         version=2,
         data={"backend": "immich", **SERVER, "owner": "u1"},
         subentries_data=[
             ConfigSubentryData(
-                data={**CAMERA, CONF_SPEAKER: speaker, **server},
+                data={**CAMERA, CONF_SPEAKER: speaker},
                 subentry_type="camera",
                 title="Door",
                 unique_id="camera.door",
@@ -213,66 +280,43 @@ def entry_with_speaker(speaker: bool, server: dict = GO2RTC) -> MockConfigEntry:
     )
 
 
-async def test_speaker_plays_until_go2rtc_is_done(hass: HomeAssistant, library, go2rtc) -> None:  # noqa: F811
+async def test_speaker_plays_stops_and_reports_errors(hass: HomeAssistant, library, camera) -> None:  # noqa: F811
     entry = entry_with_speaker(True)
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     sub_id = next(iter(entry.subentries))
     eid = er.async_get(hass).async_get_entity_id("media_player", DOMAIN, f"{sub_id}_speaker")
+    data = {"entity_id": eid, "media_content_id": "http://example.com/hei.mp3", "media_content_type": "music"}
     assert hass.states.get(eid).state == "idle"
 
-    with patch.object(mp, "POLL_S", 0):
-        await hass.services.async_call(
-            "media_player",
-            "play_media",
-            {
-                "entity_id": eid,
-                "media_content_id": "http://example.com/hei.mp3",
-                "media_content_type": "music",
-                "announce": True,
-            },
-            blocking=True,
-        )
-        assert hass.states.get(eid).state == "playing"
-        assert go2rtc.streams == {f"whosthere_{sub_id}_speaker": RTSP}
-        go2rtc.playing = False  # go2rtc finished the clip
-        await hass.async_block_till_done()
-    assert hass.states.get(eid).state == "idle"
+    await hass.services.async_call("media_player", "play_media", {**data, "announce": True}, blocking=True)
+    assert hass.states.get(eid).state == "playing"
+    assert hass.states.get(eid).attributes["media_content_id"] == "http://example.com/hei.mp3"
+    await until(lambda: hass.states.get(eid).state == "idle")
+    assert b"".join(p[12:] for p in camera.packets) == AUDIO
 
-    go2rtc.fail = "can't find consumer"
-    with pytest.raises(HomeAssistantError):
-        await hass.services.async_call(
-            "media_player",
-            "play_media",
-            {"entity_id": eid, "media_content_id": "http://example.com/hei.mp3", "media_content_type": "music"},
-            blocking=True,
-        )
-    assert hass.states.get(eid).state == "idle"
-
-    assert await hass.config_entries.async_unload(entry.entry_id)
-    assert go2rtc.streams == {}  # its go2rtc stream goes with it
-
-
-async def test_speaker_stop(hass: HomeAssistant, library, go2rtc) -> None:  # noqa: F811
-    entry = entry_with_speaker(True)
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
-    sub_id = next(iter(entry.subentries))
-    eid = er.async_get(hass).async_get_entity_id("media_player", DOMAIN, f"{sub_id}_speaker")
-    data = {"entity_id": eid, "media_content_id": "http://example.com/a.mp3", "media_content_type": "music"}
+    camera.render.return_value = bytes(8000 * 60)
     await hass.services.async_call("media_player", "play_media", data, blocking=True)
     await hass.services.async_call("media_player", "media_stop", {"entity_id": eid}, blocking=True)
-    assert hass.states.get(eid).state == "idle" and not go2rtc.playing
-    assert [p for m, p in go2rtc.calls if m == "POST"][-1]["src"] == ""
-    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert hass.states.get(eid).state == "idle"
+
+    camera.status = {"PLAY": 453}
+    with pytest.raises(HomeAssistantError) as e:
+        await hass.services.async_call("media_player", "play_media", data, blocking=True)
+    assert e.value.translation_key == "speaker_failed"
+    assert hass.states.get(eid).state == "idle"
+
+    camera.status = {}
+    await hass.services.async_call("media_player", "play_media", data, blocking=True)
+    assert await hass.config_entries.async_unload(entry.entry_id)  # hangs up too
+    await until(lambda: camera.methods.count("TEARDOWN") == 4)
 
 
 @pytest.mark.parametrize(
     "media", ["file:///config/secrets.yaml", "concat:/a|/b", "rtsp://cam/x", "/etc/passwd\n", "x.mp3"]
 )
-async def test_speaker_refuses_anything_but_http(hass: HomeAssistant, library, go2rtc, media: str) -> None:  # noqa: F811
+async def test_speaker_refuses_anything_but_http(hass: HomeAssistant, library, camera, media: str) -> None:  # noqa: F811
     entry = entry_with_speaker(True)
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -282,36 +326,11 @@ async def test_speaker_refuses_anything_but_http(hass: HomeAssistant, library, g
     with patch.object(mp, "async_process_play_media_url", lambda hass, m: m), pytest.raises(HomeAssistantError) as e:
         await hass.services.async_call("media_player", "play_media", data, blocking=True)
     assert e.value.translation_key == "speaker_bad_url"
-    assert not go2rtc.render.called and not go2rtc.streams
+    assert not camera.render.called and not camera.requests
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_speaker_without_a_server_asks_for_one(hass: HomeAssistant, library, go2rtc) -> None:  # noqa: F811
-    entry = entry_with_speaker(True, server={})  # set up before 0.2.0
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
-    sub = next(iter(entry.subentries.values()))
-    eid = er.async_get(hass).async_get_entity_id("media_player", DOMAIN, f"{sub.subentry_id}_speaker")
-    issue = (DOMAIN, f"speaker_server_{sub.subentry_id}")
-    assert hass.states.get(eid).state == "unavailable"
-    assert ir.async_get(hass).async_get_issue(*issue)
-
-    r = await entry.start_subentry_reconfigure_flow(hass, sub.subentry_id)
-    answer = {**CAMERA, CONF_SPEAKER: True, "tuning": {}}
-    r = await hass.config_entries.subentries.async_configure(r["flow_id"], answer)
-    assert r["step_id"] == "speaker"
-    r = await hass.config_entries.subentries.async_configure(r["flow_id"], {CONF_GO2RTC_URL: SERVER_URL})
-    assert r["errors"] == {"base": "go2rtc_auth"}
-    r = await hass.config_entries.subentries.async_configure(r["flow_id"], GO2RTC)
-    assert r["reason"] == "reconfigure_successful"
-    await hass.async_block_till_done()
-    assert hass.states.get(eid).state == "idle"
-    assert not ir.async_get(hass).async_get_issue(*issue)
-    assert await hass.config_entries.async_unload(entry.entry_id)
-
-
-async def test_speaker_is_opt_in_and_goes_when_turned_off(hass: HomeAssistant, library, go2rtc) -> None:  # noqa: F811
+async def test_speaker_is_opt_in_and_goes_when_turned_off(hass: HomeAssistant, library, camera) -> None:  # noqa: F811
     entry = entry_with_speaker(False)
     entry.add_to_hass(hass)
     reg = er.async_get(hass)
@@ -330,7 +349,7 @@ async def test_speaker_is_opt_in_and_goes_when_turned_off(hass: HomeAssistant, l
 async def test_speaker_offered_only_for_a_camera_with_two_way_audio(
     hass: HomeAssistant,
     library,  # noqa: F811
-    go2rtc,
+    camera,
     talks: bool,
 ) -> None:
     entry = entry_with_speaker(False)
@@ -347,65 +366,46 @@ async def test_speaker_offered_only_for_a_camera_with_two_way_audio(
         assert (CONF_SPEAKER in keys) is talks
         answer = {CONF_TRIGGERS: ["binary_sensor.person"], **({CONF_SPEAKER: True} if talks else {})}
         r = await hass.config_entries.subentries.async_configure(r["flow_id"], answer)
-        if talks:
-            assert r["step_id"] == "speaker"
-            r = await hass.config_entries.subentries.async_configure(r["flow_id"], GO2RTC)
+        assert r["type"] == "create_entry"
     sub = next(s for s in entry.subentries.values() if s.data[CONF_CAMERA] == "camera.garden")
     assert sub.data.get(CONF_SPEAKER, False) is talks
-    assert sub.data.get(CONF_GO2RTC_URL) == (SERVER_URL if talks else None)
     await hass.async_block_till_done()
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-# ------------------------------------------------------------------ clip rendering and serving
+# ------------------------------------------------------------------ clip rendering
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
-async def test_render_adds_silence_after_the_clip(hass: HomeAssistant, tmp_path, socket_enabled) -> None:
+@pytest.mark.parametrize(("codec", "zero"), [("PCMU", {0xFF, 0x7F}), ("PCMA", {0xD5, 0x55})])
+async def test_render_adds_silence_after_the_clip(
+    hass: HomeAssistant, tmp_path, socket_enabled, codec: str, zero: set[int]
+) -> None:
     """The camera drops what it buffered when the session closes: the clip must
     end in silence long enough for the last words to play."""
-    import asyncio
-    import wave
-
     src = tmp_path / "hei.wav"
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=f=1000:d=1", str(src)
     )
     await proc.wait()
-    out = tmp_path / "out.wav"
     # a playlist is media too, and may not lead ffmpeg to a local file
     (tmp_path / "local.m3u8").write_text(
         f"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nfile://{src}\n#EXT-X-ENDLIST\n"
     )
+    track = Track("t", 0, codec, 8000)
     app = web.Application()
     app.router.add_static("/", tmp_path)
     async with TestServer(app) as server:
-        out.write_bytes(await render(hass, str(server.make_url("/hei.wav"))))
+        out = await render(hass, str(server.make_url("/hei.wav")), track)
         for name in ("missing.mp3", "local.m3u8"):
             with pytest.raises(TalkError) as e:
-                await render(hass, str(server.make_url(f"/{name}")))
+                await render(hass, str(server.make_url(f"/{name}")), track)
             assert e.value.key == "speaker_failed"
-    with wave.open(str(out)) as w:
-        assert (w.getnchannels(), w.getframerate()) == (1, 16000)
-        seconds = w.getnframes() / 16000
-        w.setpos(int(1.2 * 16000))
-        tail = w.readframes(16000)
-    assert seconds == pytest.approx(1 + PAD_S, abs=0.05)
-    assert set(tail) == {0}  # silence after the tone
+    assert len(out) / 8000 == pytest.approx(1 + PAD_S, abs=0.05)
+    assert len(set(out[:8000]) - zero) > 5  # the tone
+    assert set(out[int(1.2 * 8000) :]) <= zero  # silence after it
 
     for url in (str(src), f"file://{src}"):
         with pytest.raises(TalkError) as e:
-            await render(hass, url)
+            await render(hass, url, track)
         assert e.value.key == "speaker_bad_url"
-
-
-async def test_clip_view_serves_a_known_token_until_it_expires(hass: HomeAssistant) -> None:
-    import time
-
-    hass.data[CLIPS] = {"good": (WAV, time.monotonic() + 60), "old": (WAV, time.monotonic() - 1)}
-    view = ClipView()
-    request = SimpleNamespace(app={"hass": hass})
-    ok = await view.get(request, "good")
-    assert ok.status == 200 and ok.body == WAV and ok.content_type == "audio/wav"
-    assert (await view.get(request, "old")).status == 404
-    assert (await view.get(request, "guess")).status == 404

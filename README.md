@@ -79,7 +79,7 @@ Who's There copies the newest 40 usable faces of each named person. This takes a
 3. Keep **Response** on **Instant**. Recognition then starts within a tenth of a second, for about 2 % of one CPU core. Pick another option only to save camera bandwidth.
 4. Walk up to the camera and watch `sensor.<camera>_people_in_view`. `event.<camera>_face_recognition` shows the distance and margin of each result. Change the thresholds under **Reconfigure** on the camera. [docs/tuning.md](docs/tuning.md) explains them.
 
-A camera with two-way audio, such as a Reolink doorbell, also offers **Speaker for messages**. It adds a media player for greetings and other messages on the camera's speaker, and needs a go2rtc server. See [docs/speaker.md](docs/speaker.md).
+A camera with two-way audio, such as a Reolink doorbell, also offers **Speaker for messages**. It adds a media player for greetings and other messages on the camera's speaker. See [docs/speaker.md](docs/speaker.md).
 
 ## Entities
 

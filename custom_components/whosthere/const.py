@@ -55,9 +55,6 @@ CONF_MIN_FACE_SCORE = "min_face_score"
 CONF_UNKNOWN_DISTANCE = "unknown_distance"
 CONF_DOOR_UPLOAD = "door_upload"  # send this camera's unnamed faces to the door album
 CONF_SPEAKER = "speaker"  # media player on the camera's speaker (two-way audio)
-CONF_GO2RTC_URL = "go2rtc_url"  # the go2rtc server the speaker plays through
-CONF_GO2RTC_USER = "go2rtc_username"
-CONF_GO2RTC_PASSWORD = "go2rtc_password"
 
 STREAM_ALWAYS = "always"
 STREAM_MOTION = "motion"
