@@ -14,6 +14,10 @@ updates:
     schedule:
       interval: weekly
     labels: [dependencies]
+    # pinned exactly by pytest-homeassistant-custom-component, they move with it
+    ignore:
+      - dependency-name: numpy
+      - dependency-name: pytest-cov
     groups:
       python:
         patterns: ["*"]
