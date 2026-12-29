@@ -218,3 +218,22 @@ async def test_expiry_moves_unnamed_photos_to_the_trash(days, ids, deleted):
     assert await a.expire() == len(deleted and deleted[0])
     assert api.deleted == deleted
     assert db.asked == ([("e1", days)] if days else [])
+
+
+@pytest.mark.parametrize("refused", ["database", "key"])
+async def test_expiry_blames_the_login_that_was_refused(refused):
+    api, db = FakeAPI(), FakeDB(["x"])
+
+    async def refuse(*_):
+        raise ImmichAuthError(refused)
+
+    if refused == "database":
+        db.expired_door_photos = refuse
+    else:
+        api.delete = refuse
+    a, errors = album(api, db)
+    assert await a.expire() == 0
+    assert a.last_error == refused
+    # only a refused API key pauses the album and raises its repair
+    assert errors == (["key"] if refused == "key" else [])
+    assert a.diagnostics()["paused"] == (refused == "key")

@@ -260,20 +260,29 @@ class DoorAlbum:
 
     # ------------------------------------------------------------ retention
 
+    def _expiry_failed(self, error: ImmichError) -> None:
+        self.last_error = str(error)
+        _LOGGER.warning("door album: expiry failed: %s", error)
+
     async def expire(self) -> int:
         """Unnamed uploads older than keep_days to Immich's trash. Returns how many."""
         if not self.settings.keep_days:
             return 0
         try:
             ids = await self.db.expired_door_photos(self.entry_id, self.settings.keep_days)
+        except ImmichError as e:
+            # a refused login here is the database's, not the API key: the
+            # library refresh asks for a new one, and uploads still work
+            self._expiry_failed(e)
+            return 0
+        try:
             if ids:
                 await self.api.delete(ids)
         except ImmichAuthError as e:
             self._auth_failed(str(e))
             return 0
         except ImmichError as e:
-            self.last_error = str(e)
-            _LOGGER.warning("door album: expiry failed: %s", e)
+            self._expiry_failed(e)
             return 0
         self.expired += len(ids)
         if ids:
