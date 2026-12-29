@@ -48,11 +48,10 @@ Recommended settings on Immich machine learning:
 [![Open your Home Assistant instance and open Who's There in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jkaberg&repository=hass-whosthere&category=integration)
 
 1. Select the button above. Or go to **Settings** > **Marketplace** and search for **Who's There**.
-2. If the Marketplace doesn't list it yet, select **Add from link** and enter `https://github.com/jkaberg/hass-whosthere`.
-3. Select **Install**.
-4. Restart Home Assistant if a repair asks for it.
+2. Select **Install**, check the version and select **Install** again.
+3. Restart Home Assistant if it asks you to.
 
-The [Marketplace](https://www.home-assistant.io/integrations/marketplace/) is built into Home Assistant 2026.11 and newer. On an older version, use its predecessor [HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=jkaberg&repository=hass-whosthere&category=integration).
+The [Marketplace](https://www.home-assistant.io/integrations/marketplace/) is built into Home Assistant 2026.11 and newer. On an older version, update Home Assistant first or install manually.
 
 ### Manual
 
