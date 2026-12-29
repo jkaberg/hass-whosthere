@@ -15,3 +15,6 @@
 - [ ] `uv run ruff format --check . && uv run ruff check .` passes.
 - [ ] `uv run pytest` passes.
 - [ ] New or changed behaviour is tested in Home Assistant with a real camera, with redacted debug logs attached.
+
+## AI assistance
+- Say so if any part of this PR was made with AI. Read and test every line yourself, and be ready to explain why each change is there. Unreviewed AI output will need significant revisions.
